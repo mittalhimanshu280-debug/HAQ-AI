@@ -18,13 +18,18 @@ jobs:
       - name: Extract project
         run: |
           unzip -q HAQ-AI.zip -d temp
-          cp -R temp/HAQ-AI/. .
-          rm -rf temp
+          cp -R temp/HAQ-AI/app .
+          cp -R temp/HAQ-AI/gradle .
+          cp temp/HAQ-AI/build.gradle.kts .
+          cp temp/HAQ-AI/settings.gradle.kts .
+          cp temp/HAQ-AI/gradle.properties .
+          cp temp/HAQ-AI/.gitignore .
+          cp temp/HAQ-AI/README.md .
 
       - name: Save extracted files
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
+          git add app gradle build.gradle.kts settings.gradle.kts gradle.properties .gitignore README.md
           git commit -m "Extract HAQ AI Android project" || echo "No changes"
           git push
