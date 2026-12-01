@@ -587,12 +587,33 @@ fun ChatScreen(
     }
 }
 
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(complaint)
+                }
+            }
+
+            Button(
+                onClick = {
+                    clipboard.setText(AnnotatedString(complaint))
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Copy Complaint")
+            }
+        }
+    }
+}
+
+
 @Composable
 fun ComplaintScreen(
     language: LanguageOption,
     onBack: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
 
     var company by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf("") }
@@ -680,8 +701,28 @@ fun ComplaintScreen(
                 },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Copy Complaint")
+                Text("📋 Copy Complaint")
+            }
+
+            OutlinedButton(
+                onClick = {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, complaint)
+                    }
+
+                    context.startActivity(
+                        Intent.createChooser(
+                            shareIntent,
+                            "Share your complaint"
+                        )
+                    )
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("📤 Share Complaint")
             }
         }
     }
 }
+
