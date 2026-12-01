@@ -8,13 +8,16 @@ app = Flask(__name__)
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL = "gemini-2.5-flash"
 
+
 @app.get("/")
 def home():
     return jsonify({"status": "HAQ AI server running"})
 
+
 @app.post("/ask")
 def ask():
     if not GEMINI_API_KEY:
+        print("ERROR: GEMINI_API_KEY is missing", flush=True)
         return jsonify({"error": "AI key is not configured"}), 500
 
     data = request.get_json(silent=True) or {}
@@ -45,16 +48,31 @@ def ask():
                 "Content-Type": "application/json",
                 "x-goog-api-key": GEMINI_API_KEY
             },
-            json={"contents": [{"parts": [{"text": prompt}]}]},
+            json={
+                "contents": [
+                    {"parts": [{"text": prompt}]}
+                ]
+            },
             timeout=45
         )
-        result = response.json()
 
         if not response.ok:
+            print(
+                "GEMINI ERROR:",
+                response.status_code,
+                response.text,
+                flush=True
+            )
             return jsonify({"error": "AI service error"}), 502
 
-        answer = result["candidates"][0]["content"]["parts"][0]["text"]
+        result = response.json()
+
+        answer = (
+            result["candidates"][0]["content"]["parts"][0]["text"]
+        )
+
         return jsonify({"answer": answer})
 
-    except Exception:
+    except Exception as error:
+        print("SERVER ERROR:", repr(error), flush=True)
         return jsonify({"error": "Could not get an AI response"}), 500
