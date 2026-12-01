@@ -1,5 +1,6 @@
 
 import os
+import time
 import requests
 from flask import Flask, request, jsonify
 
@@ -17,7 +18,6 @@ def home():
 @app.post("/ask")
 def ask():
     if not GEMINI_API_KEY:
-        print("ERROR: GEMINI_API_KEY is missing", flush=True)
         return jsonify({"error": "AI key is not configured"}), 500
 
     data = request.get_json(silent=True) or {}
@@ -42,33 +42,42 @@ def ask():
     )
 
     try:
-        response = requests.post(
-            url,
-            headers={
-                "Content-Type": "application/json",
-                "x-goog-api-key": GEMINI_API_KEY
-            },
-            json={
-                "contents": [
-                    {"parts": [{"text": prompt}]}
-                ]
-            },
-            timeout=60
-        )
+        for attempt in range(3):
+            response = requests.post(
+                url,
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": GEMINI_API_KEY
+                },
+                json={
+                    "contents": [
+                        {"parts": [{"text": prompt}]}
+                    ]
+                },
+                timeout=60
+            )
 
-        if not response.ok:
+            if response.ok:
+                result = response.json()
+                answer = result["candidates"][0]["content"]["parts"][0]["text"]
+                return jsonify({"answer": answer})
+
             print(
                 "GEMINI ERROR:",
                 response.status_code,
                 response.text,
                 flush=True
             )
-            return jsonify({"error": "AI service error"}), 502
 
-        result = response.json()
-        answer = result["candidates"][0]["content"]["parts"][0]["text"]
+            if response.status_code not in [429, 500, 503]:
+                break
 
-        return jsonify({"answer": answer})
+            if attempt < 2:
+                time.sleep(2 * (attempt + 1))
+
+        return jsonify({
+            "error": "AI is busy. Please try again shortly."
+        }), 502
 
     except Exception as error:
         print("SERVER ERROR:", repr(error), flush=True)
