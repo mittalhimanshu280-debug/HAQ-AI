@@ -1,5 +1,6 @@
 
 package com.haqai.app
+import androidx.activity.compose.setContent
 
 import android.content.Intent
 import android.os.Bundle
