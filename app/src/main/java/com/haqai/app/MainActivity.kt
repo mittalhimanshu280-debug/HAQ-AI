@@ -1,14 +1,16 @@
 
 package com.haqai.app
-import androidx.activity.compose.setContent
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -163,45 +165,80 @@ fun callHAQAI(
     callback: (String) -> Unit
 ) {
     thread {
-        try {
-            val connection =
-                URL(API_URL + endpoint).openConnection() as HttpURLConnection
+        var connection: HttpURLConnection? = null
+
+        val result = try {
+            connection = URL(API_URL + endpoint)
+                .openConnection() as HttpURLConnection
 
             connection.requestMethod = "POST"
-            connection.connectTimeout = 20000
+            connection.connectTimeout = 30000
             connection.readTimeout = 210000
             connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/json")
+            connection.setRequestProperty(
+                "Content-Type",
+                "application/json; charset=UTF-8"
+            )
+            connection.setRequestProperty(
+                "Accept",
+                "application/json"
+            )
 
-            connection.outputStream.use {
-                it.write(body.toString().toByteArray(Charsets.UTF_8))
+            connection.outputStream.use { output ->
+                output.write(body.toString().toByteArray(Charsets.UTF_8))
             }
 
             val status = connection.responseCode
+
             val stream = if (status in 200..299) {
                 connection.inputStream
             } else {
                 connection.errorStream
             }
 
-            val response = stream.bufferedReader().use { it.readText() }
-            val json = JSONObject(response)
+            val rawResponse = stream?.bufferedReader()?.use {
+                it.readText()
+            } ?: ""
 
-            val answer = if (status in 200..299) {
-                json.optString(resultKey, "No response received.")
-            } else {
-                json.optString("error", "Server error. Please try again.")
+            val json = try {
+                JSONObject(rawResponse)
+            } catch (e: Exception) {
+                null
             }
 
-            connection.disconnect()
+            if (json != null) {
+                val answer = json.optString(resultKey, "")
 
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                callback(answer)
+                if (answer.isNotBlank()) {
+                    answer
+                } else {
+                    val error = json.optString("error", "")
+                    if (error.isNotBlank()) {
+                        "Server error: $error"
+                    } else {
+                        "Server returned an empty response. HTTP $status"
+                    }
+                }
+            } else {
+                val preview = rawResponse
+                    .replace(Regex("<[^>]*>"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .take(250)
+
+                if (status !in 200..299) {
+                    "Server error (HTTP $status). $preview"
+                } else {
+                    "Server returned a webpage instead of JSON. Please try again. $preview"
+                }
             }
         } catch (e: Exception) {
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                callback("Connection error: ${e.message}")
-            }
+            "Connection error: ${e.message ?: "Please check your internet connection."}"
+        } finally {
+            connection?.disconnect()
+        }
+
+        Handler(Looper.getMainLooper()).post {
+            callback(result)
         }
     }
 }
@@ -209,6 +246,7 @@ fun callHAQAI(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         setContent {
             MaterialTheme {
                 HAQAIApp()
@@ -338,6 +376,7 @@ fun HomeScreen(
                 Text("AI Assistant", style = MaterialTheme.typography.titleLarge)
                 Text("Ask questions using text or voice.")
                 Spacer(modifier = Modifier.height(12.dp))
+
                 Button(
                     onClick = onChat,
                     modifier = Modifier.fillMaxWidth()
@@ -355,6 +394,7 @@ fun HomeScreen(
                 )
                 Text("Create a professional complaint letter.")
                 Spacer(modifier = Modifier.height(12.dp))
+
                 Button(
                     onClick = onComplaint,
                     modifier = Modifier.fillMaxWidth()
@@ -421,7 +461,10 @@ fun ChatScreen(
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
             )
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.code)
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.code)
+            intent.putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE,
+                language.code
+            )
             intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now")
             voiceLauncher.launch(intent)
         } catch (e: Exception) {
@@ -447,13 +490,17 @@ fun ChatScreen(
             messages.add(ChatMessage("assistant", answer))
             loading = false
 
-            tts.language = Locale.forLanguageTag(language.code)
-            tts.speak(
-                answer,
-                TextToSpeech.QUEUE_FLUSH,
-                null,
-                "haq_answer"
-            )
+            try {
+                tts.language = Locale.forLanguageTag(language.code)
+                tts.speak(
+                    answer,
+                    TextToSpeech.QUEUE_FLUSH,
+                    null,
+                    "haq_answer"
+                )
+            } catch (_: Exception) {
+                // Voice playback may not be supported for every language.
+            }
         }
     }
 
@@ -463,7 +510,9 @@ fun ChatScreen(
             .padding(16.dp)
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TextButton(onClick = onBack) { Text("← Back") }
+            TextButton(onClick = onBack) {
+                Text("← Back")
+            }
             Text("HAQ AI Chat", style = MaterialTheme.typography.titleLarge)
         }
 
@@ -483,11 +532,15 @@ fun ChatScreen(
                             if (message.role == "user") "You" else "HAQ AI",
                             style = MaterialTheme.typography.labelLarge
                         )
+
                         Text(message.message)
+
                         if (message.role == "assistant") {
                             TextButton(
                                 onClick = {
-                                    clipboard.setText(AnnotatedString(message.message))
+                                    clipboard.setText(
+                                        AnnotatedString(message.message)
+                                    )
                                 }
                             ) {
                                 Text("Copy")
