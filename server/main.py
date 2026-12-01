@@ -7,7 +7,11 @@ from flask import Flask, request, jsonify
 app = Flask(__name__)
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
-GEMINI_MODEL = "gemini-3.8-flash"
+
+MODELS = [
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite"
+]
 
 
 @app.get("/")
@@ -36,49 +40,56 @@ def ask():
         "Question: " + question
     )
 
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        + GEMINI_MODEL + ":generateContent"
-    )
+    for model in MODELS:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            + model + ":generateContent"
+        )
 
-    try:
-        for attempt in range(3):
-            response = requests.post(
-                url,
-                headers={
-                    "Content-Type": "application/json",
-                    "x-goog-api-key": GEMINI_API_KEY
-                },
-                json={
-                    "contents": [
-                        {"parts": [{"text": prompt}]}
-                    ]
-                },
-                timeout=60
-            )
+        for attempt in range(2):
+            try:
+                response = requests.post(
+                    url,
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-goog-api-key": GEMINI_API_KEY
+                    },
+                    json={
+                        "contents": [
+                            {"parts": [{"text": prompt}]}
+                        ]
+                    },
+                    timeout=45
+                )
 
-            if response.ok:
-                result = response.json()
-                answer = result["candidates"][0]["content"]["parts"][0]["text"]
-                return jsonify({"answer": answer})
+                if response.ok:
+                    result = response.json()
+                    answer = result["candidates"][0]["content"]["parts"][0]["text"]
+                    print("SUCCESS MODEL:", model, flush=True)
+                    return jsonify({"answer": answer})
 
-            print(
-                "GEMINI ERROR:",
-                response.status_code,
-                response.text,
-                flush=True
-            )
+                print(
+                    "MODEL ERROR:", model,
+                    response.status_code,
+                    response.text,
+                    flush=True
+                )
 
-            if response.status_code not in [429, 500, 503]:
-                break
+                if response.status_code not in [429, 500, 503]:
+                    break
 
-            if attempt < 2:
-                time.sleep(2 * (attempt + 1))
+                if attempt == 0:
+                    time.sleep(3)
 
-        return jsonify({
-            "error": "AI is busy. Please try again shortly."
-        }), 502
+            except requests.RequestException as error:
+                print("REQUEST ERROR:", model, repr(error), flush=True)
+                if attempt == 0:
+                    time.sleep(3)
 
-    except Exception as error:
-        print("SERVER ERROR:", repr(error), flush=True)
-        return jsonify({"error": "Could not get an AI response"}), 500
+    return jsonify({
+        "error": "AI is temporarily busy. Please try again shortly."
+    }), 503
+
+
+if __name__ == "__main__":
+    app.run()
