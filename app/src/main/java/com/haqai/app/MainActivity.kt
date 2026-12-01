@@ -39,6 +39,11 @@ import kotlin.concurrent.thread
 private val Green = Color(0xFF0B5D3B)
 private val Cream = Color(0xFFF6F8F4)
 
+data class ChatMessage(
+    val role: String,
+    val message: String
+)
+
 data class Feature(
     val id: String,
     val emoji: String,
@@ -51,15 +56,19 @@ data class Feature(
 
 val features = listOf(
     Feature("bill", "🧾", "बिल समझें", "Understand Bills",
-        "बिजली, मोबाइल और शॉपिंग बिल की जाँच", "Electricity, mobile & shopping bills", 3),
+        "बिजली, मोबाइल और शॉपिंग बिल की जाँच",
+        "Electricity, mobile & shopping bills", 3),
     Feature("warranty", "🛡️", "वारंटी चेक", "Warranty Check",
-        "वारंटी और गारंटी की स्थिति जानें", "Check warranty & guarantee status", 3),
+        "वारंटी और गारंटी की स्थिति जानें",
+        "Check warranty & guarantee status", 3),
     Feature("refund", "💰", "रिटर्न और रिफंड", "Return & Refund",
         "रिफंड पाने में मदद", "Help getting your refund", 3),
     Feature("complaint", "✍️", "शिकायत ड्राफ्ट", "Complaint Draft",
-        "उपभोक्ता शिकायत तैयार करें", "Draft a consumer complaint", 4),
+        "उपभोक्ता शिकायत तैयार करें",
+        "Draft a consumer complaint", 4),
     Feature("track", "📅", "फॉलो-अप ट्रैक", "Follow-up Tracker",
-        "शिकायत की स्थिति ट्रैक करें", "Track your complaint status", 5)
+        "शिकायत की स्थिति ट्रैक करें",
+        "Track your complaint status", 5)
 )
 
 class MainActivity : ComponentActivity() {
@@ -115,12 +124,17 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
-                    Text("HAQ AI", fontSize = 28.sp,
-                        fontWeight = FontWeight.Bold, color = Green)
+                    Text(
+                        "HAQ AI",
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Green
+                    )
                     Text(
                         if (hindi) "आपके हक़, अब आपके हाथ में।"
                         else "Your rights, now in your hands.",
-                        fontSize = 14.sp, color = Color.DarkGray
+                        fontSize = 14.sp,
+                        color = Color.DarkGray
                     )
                 }
                 OutlinedButton(onClick = onToggleLang) {
@@ -149,15 +163,17 @@ fun HomeScreen(
                     Spacer(Modifier.width(16.dp))
                     Column {
                         Text(
-                            if (hindi) "बोलकर समस्या बताएँ"
-                            else "Tell your problem by voice",
-                            color = Color.White, fontSize = 18.sp,
+                            if (hindi) "HAQ AI से बात करें"
+                            else "Talk to HAQ AI",
+                            color = Color.White,
+                            fontSize = 18.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            if (hindi) "हिंदी में बोलिए, हम सुनेंगे"
-                            else "Speak and we'll listen",
-                            color = Color(0xFFCDE8DA), fontSize = 13.sp
+                            if (hindi) "लिखें या बोलकर पूछें"
+                            else "Type or speak your question",
+                            color = Color(0xFFCDE8DA),
+                            fontSize = 13.sp
                         )
                     }
                 }
@@ -185,7 +201,8 @@ fun HomeScreen(
                         )
                         Text(
                             if (hindi) f.hiDesc else f.enDesc,
-                            fontSize = 13.sp, color = Color.Gray
+                            fontSize = 13.sp,
+                            color = Color.Gray
                         )
                     }
                 }
@@ -205,23 +222,33 @@ fun FeatureScreen(f: Feature, hindi: Boolean, back: () -> Unit) {
                 Text(if (hindi) "← वापस" else "← Back")
             }
         }
+
         Spacer(Modifier.height(48.dp))
         Text(f.emoji, fontSize = 72.sp)
         Spacer(Modifier.height(16.dp))
+
         Text(
             if (hindi) f.hiTitle else f.enTitle,
-            fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Green
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold,
+            color = Green
         )
+
         Spacer(Modifier.height(8.dp))
+
         Text(
             if (hindi) f.hiDesc else f.enDesc,
-            textAlign = TextAlign.Center, color = Color.Gray
+            textAlign = TextAlign.Center,
+            color = Color.Gray
         )
+
         Spacer(Modifier.height(24.dp))
+
         Text(
             if (hindi) "यह फीचर Phase ${f.phase} में आएगा।"
             else "This feature arrives in Phase ${f.phase}.",
-            textAlign = TextAlign.Center, fontSize = 16.sp
+            textAlign = TextAlign.Center,
+            fontSize = 16.sp
         )
     }
 }
@@ -231,23 +258,36 @@ fun VoiceScreen(hindi: Boolean, back: () -> Unit) {
     val ctx = LocalContext.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
-    var text by remember { mutableStateOf("") }
-    var answer by remember { mutableStateOf("") }
+    var input by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
 
+    val messages = remember {
+        mutableStateListOf(
+            ChatMessage(
+                "assistant",
+                if (hindi)
+                    "नमस्ते! मैं HAQ AI हूँ। अपने उपभोक्ता अधिकारों से जुड़ा सवाल पूछिए।"
+                else
+                    "Hello! I am HAQ AI. Ask me anything about your consumer rights."
+            )
+        )
+    }
+
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) { r ->
-        if (r.resultCode == Activity.RESULT_OK) {
-            text = r.data?.getStringArrayListExtra(
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            input = result.data?.getStringArrayListExtra(
                 RecognizerIntent.EXTRA_RESULTS
-            )?.firstOrNull() ?: ""
+            )?.firstOrNull() ?: input
         }
     }
 
     fun listen() {
-        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        val intent = Intent(
+            RecognizerIntent.ACTION_RECOGNIZE_SPEECH
+        ).apply {
             putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
@@ -258,12 +298,13 @@ fun VoiceScreen(hindi: Boolean, back: () -> Unit) {
             )
             putExtra(
                 RecognizerIntent.EXTRA_PROMPT,
-                if (hindi) "अपनी समस्या बताइए" else "Tell your problem"
+                if (hindi) "अपनी समस्या बताइए"
+                else "Tell your problem"
             )
         }
 
         try {
-            launcher.launch(i)
+            launcher.launch(intent)
         } catch (e: Exception) {
             Toast.makeText(
                 ctx,
@@ -274,14 +315,16 @@ fun VoiceScreen(hindi: Boolean, back: () -> Unit) {
         }
     }
 
-    fun askAI() {
-        if (text.isBlank() || loading) return
+    fun sendMessage() {
+        val question = input.trim()
 
+        if (question.isBlank() || loading) return
+
+        messages.add(ChatMessage("user", question))
+        input = ""
         loading = true
-        answer = ""
         error = ""
 
-        val question = text.trim()
         val language = if (hindi) "Hindi" else "English"
 
         thread {
@@ -293,10 +336,11 @@ fun VoiceScreen(hindi: Boolean, back: () -> Unit) {
                 ).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 30000
-                    readTimeout = 90000
+                    readTimeout = 210000
                     doOutput = true
                     setRequestProperty(
-                        "Content-Type", "application/json; charset=UTF-8"
+                        "Content-Type",
+                        "application/json; charset=UTF-8"
                     )
                 }
 
@@ -310,25 +354,32 @@ fun VoiceScreen(hindi: Boolean, back: () -> Unit) {
                 }
 
                 val status = connection.responseCode
+
                 val stream = if (status in 200..299) {
                     connection.inputStream
                 } else {
                     connection.errorStream
                 }
 
-                val responseText = stream.bufferedReader().use {
+                val responseText = stream?.bufferedReader()?.use {
                     it.readText()
-                }
+                } ?: "{}"
 
                 val json = JSONObject(responseText)
 
                 if (status in 200..299) {
                     val result = json.optString("answer", "")
+
                     mainHandler.post {
-                        answer = result.ifBlank {
-                            if (hindi) "जवाब नहीं मिला। दोबारा कोशिश करें।"
-                            else "No answer received. Please try again."
-                        }
+                        messages.add(
+                            ChatMessage(
+                                "assistant",
+                                result.ifBlank {
+                                    if (hindi) "जवाब नहीं मिला।"
+                                    else "No answer received."
+                                }
+                            )
+                        )
                         loading = false
                     }
                 } else {
@@ -343,11 +394,11 @@ fun VoiceScreen(hindi: Boolean, back: () -> Unit) {
 
             } catch (e: Exception) {
                 mainHandler.post {
-                    error = if (hindi) {
-                        "कनेक्शन में समस्या है। कृपया दोबारा कोशिश करें।"
-                    } else {
+                    error = if (hindi)
+                        "कनेक्शन में समस्या है। दोबारा कोशिश करें।"
+                    else
                         "Connection problem. Please try again."
-                    }
+
                     loading = false
                 }
             } finally {
@@ -357,100 +408,143 @@ fun VoiceScreen(hindi: Boolean, back: () -> Unit) {
     }
 
     Column(
-        Modifier.fillMaxSize().statusBarsPadding().padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+        Modifier.fillMaxSize()
+            .statusBarsPadding()
+            .imePadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        Row(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             TextButton(onClick = back) {
                 Text(if (hindi) "← वापस" else "← Back")
             }
-        }
 
-        Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.width(8.dp))
 
-        Text(
-            if (hindi) "अपनी समस्या बताइए"
-            else "Tell us your problem",
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold,
-            color = Green
-        )
-
-        Spacer(Modifier.height(24.dp))
-
-        Box(
-            Modifier.size(100.dp).clip(CircleShape)
-                .background(Green).clickable { listen() },
-            contentAlignment = Alignment.Center
-        ) {
-            Text("🎤", fontSize = 44.sp)
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        Text(
-            if (hindi) "माइक दबाकर बोलिए"
-            else "Tap the mic and speak",
-            color = Color.Gray
-        )
-
-        Spacer(Modifier.height(24.dp))
-
-        OutlinedTextField(
-            value = text,
-            onValueChange = { text = it },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
-            label = {
-                Text(if (hindi) "आपकी समस्या" else "Your problem")
+            Column {
+                Text(
+                    "HAQ AI",
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Green
+                )
+                Text(
+                    if (hindi) "आपका अधिकार सहायक"
+                    else "Your consumer rights assistant",
+                    fontSize = 12.sp,
+                    color = Color.Gray
+                )
             }
-        )
-
-        Spacer(Modifier.height(16.dp))
-
-        Button(
-            onClick = { askAI() },
-            enabled = text.isNotBlank() && !loading,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                if (loading) {
-                    if (hindi) "जवाब तैयार हो रहा है..." else "Thinking..."
-                } else {
-                    if (hindi) "आगे बढ़ें" else "Continue"
-                }
-            )
         }
 
-        if (loading) {
-            Spacer(Modifier.height(16.dp))
-            CircularProgressIndicator(color = Green)
+        HorizontalDivider()
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(messages) { message ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = if (message.role == "user")
+                        Arrangement.End else Arrangement.Start
+                ) {
+                    Card(
+                        modifier = Modifier.widthIn(max = 310.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (message.role == "user")
+                                Green else Color.White
+                        )
+                    ) {
+                        Text(
+                            message.message,
+                            modifier = Modifier.padding(14.dp),
+                            color = if (message.role == "user")
+                                Color.White else Color.DarkGray,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp
+                        )
+                    }
+                }
+            }
+
+            if (loading) {
+                item {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = Green,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            if (hindi) "HAQ AI जवाब तैयार कर रहा है..."
+                            else "HAQ AI is thinking...",
+                            color = Color.Gray,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
         }
 
         if (error.isNotBlank()) {
-            Spacer(Modifier.height(16.dp))
-            Text(error, color = MaterialTheme.colorScheme.error)
+            Text(
+                error,
+                color = MaterialTheme.colorScheme.error,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(6.dp)
+            )
         }
 
-        if (answer.isNotBlank()) {
-            Spacer(Modifier.height(20.dp))
-            Card(
-                Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = Color.White
-                ),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column(Modifier.padding(16.dp)) {
+        HorizontalDivider()
+
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                modifier = Modifier.weight(1f),
+                placeholder = {
                     Text(
-                        if (hindi) "HAQ AI का जवाब"
-                        else "HAQ AI's Answer",
-                        color = Green,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp
+                        if (hindi) "अपना सवाल लिखें..."
+                        else "Type your question..."
                     )
-                    Spacer(Modifier.height(10.dp))
-                    Text(answer, fontSize = 16.sp, lineHeight = 24.sp)
-                }
+                },
+                shape = RoundedCornerShape(24.dp),
+                maxLines = 4
+            )
+
+            Spacer(Modifier.width(6.dp))
+
+            IconButton(
+                onClick = { listen() },
+                modifier = Modifier.size(48.dp)
+                    .background(Green, CircleShape)
+            ) {
+                Text("🎤", fontSize = 22.sp)
+            }
+
+            Spacer(Modifier.width(4.dp))
+
+            Button(
+                onClick = { sendMessage() },
+                enabled = input.isNotBlank() && !loading,
+                shape = RoundedCornerShape(20.dp),
+                contentPadding = PaddingValues(
+                    horizontal = 12.dp,
+                    vertical = 12.dp
+                )
+            ) {
+                Text(if (hindi) "भेजें" else "Send")
             }
         }
     }
