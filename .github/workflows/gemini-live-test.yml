@@ -1,0 +1,33 @@
+
+name: HAQ AI Gemini Live Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gemini-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          pip install -r server/requirements.txt
+
+      - name: Test Gemini connection
+        working-directory: server
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python -c "from ai_engine import ask_ai; print('Gemini response:', ask_ai('Reply with exactly: HAQ AI LIVE TEST OK'))"
+          
