@@ -1,15 +1,16 @@
-
+import os
 from flask import Flask, request, jsonify
-from ai_engine import ask_ai
+from ai_engine import ask_ai, analyze_file_ai
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024  # 12 MB
 
 @app.get("/")
 def home():
     return jsonify({
         "status": "HAQ AI server running",
         "platform": "HAQ AI",
-        "version": "2.0"
+        "version": "3.0"
     })
 
 @app.get("/health")
@@ -19,7 +20,6 @@ def health():
 @app.post("/ask")
 def ask():
     data = request.get_json(silent=True) or {}
-
     question = str(data.get("question", "")).strip()
     language = str(data.get("language", "user's language"))
 
@@ -37,8 +37,7 @@ def ask():
     )
 
     try:
-        answer = ask_ai(prompt)
-        return jsonify({"answer": answer})
+        return jsonify({"answer": ask_ai(prompt)})
     except Exception:
         app.logger.exception("Chat AI error")
         return jsonify({
@@ -48,15 +47,12 @@ def ask():
 @app.post("/complaint")
 def complaint():
     data = request.get_json(silent=True) or {}
-
     problem = str(data.get("problem", "")).strip()
     company = str(data.get("company", "")).strip()
     language = str(data.get("language", "Hindi"))
 
     if not problem:
-        return jsonify({
-            "error": "Please describe your problem"
-        }), 400
+        return jsonify({"error": "Please describe your problem"}), 400
 
     prompt = (
         "You are HAQ AI, an Indian consumer complaint writing assistant. "
@@ -71,13 +67,104 @@ def complaint():
     )
 
     try:
-        answer = ask_ai(prompt)
-        return jsonify({"complaint": answer})
+        return jsonify({"complaint": ask_ai(prompt)})
     except Exception:
         app.logger.exception("Complaint AI error")
         return jsonify({
             "error": "Complaint generator is temporarily unavailable."
         }), 503
+
+@app.post("/analyze-file")
+def analyze_file():
+    uploaded_file = request.files.get("file")
+
+    if not uploaded_file or not uploaded_file.filename:
+        return jsonify({"error": "Please select an image or PDF file"}), 400
+
+    mime_type = (uploaded_file.mimetype or "").lower()
+
+    allowed_types = {
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "application/pdf"
+    }
+
+    if mime_type not in allowed_types:
+        return jsonify({
+            "error": "Supported files: JPG, PNG, WEBP and PDF only."
+        }), 400
+
+    file_bytes = uploaded_file.read()
+
+    if not file_bytes:
+        return jsonify({"error": "The selected file is empty"}), 400
+
+    if len(file_bytes) > 10 * 1024 * 1024:
+        return jsonify({
+            "error": "File is too large. Please select a file under 10 MB."
+        }), 413
+
+    language = str(request.form.get("language", "Hindi")).strip()
+    task = str(request.form.get("task", "analyze")).strip().lower()
+    question = str(request.form.get("question", "")).strip()
+
+    if task == "scan":
+        instruction = (
+            "Act as a careful document scanner and data extractor. "
+            "Read the uploaded bill, invoice, receipt or document. "
+            "Extract the available information in a neat format: "
+            "company or shop name, document date, invoice or bill number, "
+            "customer details if visible, item names, quantities, prices, "
+            "subtotal, tax, discount and final total. "
+            "If a field is missing or unreadable, write 'Not visible'. "
+            "Do not guess or invent any value."
+        )
+    elif task == "ask":
+        instruction = (
+            "Answer the user's question using the uploaded file as context. "
+            "If the answer is not present in the file, say so clearly. "
+            "Do not invent information. User question: " + question
+        )
+    elif task == "summarize":
+        instruction = (
+            "Summarize the uploaded file clearly. Explain its important "
+            "points, dates, amounts, names and any action required. "
+            "Do not invent missing information."
+        )
+    else:
+        instruction = (
+            "Carefully inspect the uploaded image or PDF. Explain what it "
+            "contains, identify important details and answer helpfully. "
+            "Do not guess unclear information."
+        )
+
+    prompt = (
+        "You are HAQ AI's image and document understanding assistant. "
+        "Reply in " + language + ". "
+        + instruction
+        + " Be accurate, use simple language and clearly mention uncertainty."
+    )
+
+    try:
+        answer = analyze_file_ai(prompt, file_bytes, mime_type)
+        return jsonify({
+            "answer": answer,
+            "filename": uploaded_file.filename,
+            "file_type": mime_type,
+            "task": task
+        })
+    except Exception:
+        app.logger.exception("File analysis error")
+        return jsonify({
+            "error": "File analysis is temporarily unavailable. Please try again."
+        }), 503
+
+@app.errorhandler(413)
+def file_too_large(error):
+    return jsonify({
+        "error": "File is too large. Please select a file under 10 MB."
+    }), 413
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000)
