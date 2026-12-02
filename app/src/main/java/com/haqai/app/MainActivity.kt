@@ -1,10 +1,13 @@
+
 package com.haqai.app
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
@@ -293,15 +296,154 @@ fun callHAQAI(
                     }
                 }
             } else {
-                val preview = rawResponse
-                    .replace(Regex("<[^>]*>"), " ")
-                    .replace(Regex("\\s+"), " ")
-                    .take(250)
-
-                "Server error (HTTP $status). $preview"
+                "Server error (HTTP $status). " +
+                    rawResponse.replace(Regex("<[^>]*>"), " ")
+                        .replace(Regex("\\s+"), " ").take(250)
             }
         } catch (e: Exception) {
             "Connection error: ${e.message ?: "Check internet connection."}"
+        } finally {
+            connection?.disconnect()
+        }
+
+        Handler(Looper.getMainLooper()).post {
+            callback(result)
+        }
+    }
+}
+
+fun getFileName(context: Context, uri: Uri): String {
+    var name = "selected_file"
+
+    try {
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) name = cursor.getString(index) ?: name
+            }
+        }
+    } catch (_: Exception) {
+    }
+
+    return name
+}
+
+fun uploadFileToHAQAI(
+    context: Context,
+    uri: Uri,
+    language: String,
+    task: String,
+    question: String,
+    callback: (String) -> Unit
+) {
+    thread {
+        var connection: HttpURLConnection? = null
+
+        val result = try {
+            val resolver = context.contentResolver
+            val mimeType = resolver.getType(uri)
+                ?: "application/octet-stream"
+
+            val allowed = listOf(
+                "image/jpeg",
+                "image/png",
+                "image/webp",
+                "application/pdf"
+            )
+
+            if (mimeType !in allowed) {
+                throw Exception("Only JPG, PNG, WEBP and PDF files are supported.")
+            }
+
+            val fileBytes = resolver.openInputStream(uri)?.use {
+                it.readBytes()
+            } ?: throw Exception("Unable to read selected file.")
+
+            if (fileBytes.isEmpty()) {
+                throw Exception("Selected file is empty.")
+            }
+
+            if (fileBytes.size > 10 * 1024 * 1024) {
+                throw Exception("File must be smaller than 10 MB.")
+            }
+
+            val boundary = "HAQAI${UUID.randomUUID()}"
+            val filename = getFileName(context, uri)
+                .replace("\"", "")
+
+            connection = URL("$API_URL/analyze-file")
+                .openConnection() as HttpURLConnection
+
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 30000
+            connection.readTimeout = 210000
+            connection.doOutput = true
+
+            connection.setRequestProperty(
+                "Content-Type",
+                "multipart/form-data; boundary=$boundary"
+            )
+            connection.setRequestProperty("Accept", "application/json")
+
+            connection.outputStream.use { output ->
+                fun writeField(name: String, value: String) {
+                    output.write(
+                        "--$boundary\r\n".toByteArray(Charsets.UTF_8)
+                    )
+                    output.write(
+                        "Content-Disposition: form-data; name=\"$name\"\r\n\r\n"
+                            .toByteArray(Charsets.UTF_8)
+                    )
+                    output.write(value.toByteArray(Charsets.UTF_8))
+                    output.write("\r\n".toByteArray(Charsets.UTF_8))
+                }
+
+                writeField("language", language)
+                writeField("task", task)
+                writeField("question", question)
+
+                output.write(
+                    "--$boundary\r\n".toByteArray(Charsets.UTF_8)
+                )
+                output.write(
+                    "Content-Disposition: form-data; name=\"file\"; filename=\"$filename\"\r\n"
+                        .toByteArray(Charsets.UTF_8)
+                )
+                output.write(
+                    "Content-Type: $mimeType\r\n\r\n"
+                        .toByteArray(Charsets.UTF_8)
+                )
+                output.write(fileBytes)
+                output.write("\r\n".toByteArray(Charsets.UTF_8))
+                output.write("--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+            }
+
+            val status = connection.responseCode
+            val stream = if (status in 200..299) {
+                connection.inputStream
+            } else {
+                connection.errorStream
+            }
+
+            val raw = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            val json = JSONObject(raw)
+            val answer = json.optString("answer", "")
+
+            if (status in 200..299 && answer.isNotBlank()) {
+                answer
+            } else {
+                json.optString("error").ifBlank {
+                    "File analysis failed. HTTP $status"
+                }
+            }
+        } catch (e: Exception) {
+            "File upload error: ${e.message ?: "Please try again."}"
         } finally {
             connection?.disconnect()
         }
@@ -360,7 +502,10 @@ fun HAQAIApp() {
     fun updateConversation(id: String, messages: List<ChatMessage>) {
         val index = conversations.indexOfFirst { it.id == id }
         if (index >= 0) {
-            val firstQuestion = messages.firstOrNull { it.role == "user" }?.message
+            val firstQuestion = messages.firstOrNull {
+                it.role == "user"
+            }?.message
+
             val title = firstQuestion
                 ?.replace(Regex("\\s+"), " ")
                 ?.take(35)
@@ -390,7 +535,8 @@ fun HAQAIApp() {
             onLanguage = { selectedLanguage = it },
             onChat = { createNewChat() },
             onComplaint = { screen = "complaint" },
-            onHistory = { screen = "history" }
+            onHistory = { screen = "history" },
+            onFileAI = { screen = "fileai" }
         )
 
         "chat" -> {
@@ -430,6 +576,11 @@ fun HAQAIApp() {
         )
 
         "complaint" -> ComplaintScreen(
+            language = selectedLanguage,
+            onBack = { screen = "home" }
+        )
+
+        "fileai" -> FileAIScreen(
             language = selectedLanguage,
             onBack = { screen = "home" }
         )
@@ -506,7 +657,8 @@ fun HomeScreen(
     onLanguage: (LanguageOption) -> Unit,
     onChat: () -> Unit,
     onComplaint: () -> Unit,
-    onHistory: () -> Unit
+    onHistory: () -> Unit,
+    onFileAI: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -542,6 +694,22 @@ fun HomeScreen(
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(18.dp)) {
+                Text("Image & Document AI", style = MaterialTheme.typography.titleLarge)
+                Text("Upload photos, bills and PDF documents. Ask AI to read, scan or explain them.")
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Button(
+                    onClick = onFileAI,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Open Image & PDF AI")
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(18.dp)) {
                 Text("Chat History", style = MaterialTheme.typography.titleLarge)
                 Text("Open your previous conversations.")
 
@@ -558,10 +726,7 @@ fun HomeScreen(
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(18.dp)) {
-                Text(
-                    "Complaint Generator",
-                    style = MaterialTheme.typography.titleLarge
-                )
+                Text("Complaint Generator", style = MaterialTheme.typography.titleLarge)
                 Text("Create a professional complaint letter.")
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -600,10 +765,7 @@ fun HistoryScreen(
                 Text("← Home")
             }
 
-            Text(
-                "Chat History",
-                style = MaterialTheme.typography.titleLarge
-            )
+            Text("Chat History", style = MaterialTheme.typography.titleLarge)
         }
 
         Button(
@@ -701,16 +863,13 @@ fun ChatScreen(
                 ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                 ?.firstOrNull()
 
-            if (!spoken.isNullOrBlank()) {
-                question = spoken
-            }
+            if (!spoken.isNullOrBlank()) question = spoken
         }
     }
 
     fun startVoice() {
         try {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-
             intent.putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
@@ -721,7 +880,6 @@ fun ChatScreen(
                 language.code
             )
             intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now")
-
             voiceLauncher.launch(intent)
         } catch (_: Exception) {
             messages.add(
@@ -776,10 +934,7 @@ fun ChatScreen(
                 Text("← History")
             }
 
-            Text(
-                "HAQ AI Chat",
-                style = MaterialTheme.typography.titleLarge
-            )
+            Text("HAQ AI Chat", style = MaterialTheme.typography.titleLarge)
 
             TextButton(onClick = onNewChat) {
                 Text("+ New")
@@ -808,9 +963,7 @@ fun ChatScreen(
                         if (message.role == "assistant") {
                             TextButton(
                                 onClick = {
-                                    clipboard.setText(
-                                        AnnotatedString(message.message)
-                                    )
+                                    clipboard.setText(AnnotatedString(message.message))
                                 }
                             ) {
                                 Text("Copy")
@@ -852,6 +1005,188 @@ fun ChatScreen(
                 enabled = !loading && question.isNotBlank()
             ) {
                 Text("Send")
+            }
+        }
+    }
+}
+
+@Composable
+fun FileAIScreen(
+    language: LanguageOption,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+
+    var selectedUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedName by remember { mutableStateOf("") }
+    var selectedTask by remember { mutableStateOf("analyze") }
+    var question by remember { mutableStateOf("") }
+    var answer by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            selectedUri = uri
+            selectedName = getFileName(context, uri)
+            answer = ""
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        TextButton(onClick = onBack) {
+            Text("← Home")
+        }
+
+        Text(
+            "Image & Document AI",
+            style = MaterialTheme.typography.headlineMedium
+        )
+
+        Text("Language: ${language.name}")
+
+        Text(
+            "Select a photo or PDF. Maximum file size: 10 MB.",
+            style = MaterialTheme.typography.bodyMedium
+        )
+
+        Button(
+            onClick = {
+                filePicker.launch(
+                    arrayOf(
+                        "image/jpeg",
+                        "image/png",
+                        "image/webp",
+                        "application/pdf"
+                    )
+                )
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !loading
+        ) {
+            Text("📁 Choose Image or PDF")
+        }
+
+        if (selectedName.isNotBlank()) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("Selected file", style = MaterialTheme.typography.titleMedium)
+                    Text(selectedName)
+                }
+            }
+        }
+
+        Text("What should HAQ AI do?", style = MaterialTheme.typography.titleMedium)
+
+        listOf(
+            "analyze" to "Understand Image / Document",
+            "scan" to "Scan Bill / Invoice",
+            "summarize" to "Summarize PDF",
+            "ask" to "Ask Questions About File"
+        ).forEach { option ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { selectedTask = option.first }
+                    .padding(vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                RadioButton(
+                    selected = selectedTask == option.first,
+                    onClick = { selectedTask = option.first }
+                )
+                Text(option.second, modifier = Modifier.padding(top = 12.dp))
+            }
+        }
+
+        if (selectedTask == "ask") {
+            OutlinedTextField(
+                value = question,
+                onValueChange = { question = it },
+                label = { Text("What do you want to know about this file?") },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 3
+            )
+        }
+
+        Button(
+            onClick = {
+                val uri = selectedUri
+                if (uri != null && !loading &&
+                    (selectedTask != "ask" || question.isNotBlank())
+                ) {
+                    loading = true
+                    answer = ""
+
+                    uploadFileToHAQAI(
+                        context = context,
+                        uri = uri,
+                        language = language.name,
+                        task = selectedTask,
+                        question = question
+                    ) {
+                        answer = it
+                        loading = false
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = selectedUri != null &&
+                !loading &&
+                (selectedTask != "ask" || question.isNotBlank())
+        ) {
+            Text("✨ Start AI Analysis")
+        }
+
+        if (loading) {
+            CircularProgressIndicator()
+            Text("HAQ AI is reading your file. Please wait...")
+        }
+
+        if (answer.isNotBlank()) {
+            HorizontalDivider()
+
+            Text(
+                "HAQ AI Result",
+                style = MaterialTheme.typography.titleLarge
+            )
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(answer)
+                }
+            }
+
+            Button(
+                onClick = {
+                    clipboard.setText(AnnotatedString(answer))
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("📋 Copy Result")
+            }
+
+            OutlinedButton(
+                onClick = {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, answer)
+                    }
+                    context.startActivity(
+                        Intent.createChooser(shareIntent, "Share AI result")
+                    )
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("📤 Share Result")
             }
         }
     }
@@ -962,10 +1297,7 @@ fun ComplaintScreen(
                     }
 
                     context.startActivity(
-                        Intent.createChooser(
-                            shareIntent,
-                            "Share your complaint"
-                        )
+                        Intent.createChooser(shareIntent, "Share your complaint")
                     )
                 },
                 modifier = Modifier.fillMaxWidth()
