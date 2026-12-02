@@ -1,20 +1,23 @@
 
 import os
 import time
+import logging
 import requests
 
+logger = logging.getLogger(__name__)
 
 MODELS = [
     "gemini-3.8-flash",
     "gemini-3.5-flash-lite"
 ]
 
-
 def ask_ai(prompt):
     api_key = os.environ.get("GEMINI_API_KEY")
 
     if not api_key:
-        raise Exception("AI key is not configured")
+        raise Exception("GEMINI_API_KEY is missing in server settings")
+
+    last_error = "No response from Gemini"
 
     for model in MODELS:
         url = (
@@ -33,28 +36,63 @@ def ask_ai(prompt):
                     },
                     json={
                         "contents": [
-                            {
-                                "parts": [
-                                    {"text": prompt}
-                                ]
-                            }
+                            {"parts": [{"text": prompt}]}
                         ]
                     },
                     timeout=45
                 )
 
-                if response.ok:
-                    result = response.json()
-                    return result["candidates"][0]["content"]["parts"][0]["text"]
+                if not response.ok:
+                    last_error = (
+                        "Gemini model "
+                        + model
+                        + " returned HTTP "
+                        + str(response.status_code)
+                        + ": "
+                        + response.text[:1000]
+                    )
 
-                if response.status_code not in [429, 500, 503]:
+                    logger.error(last_error)
+
+                    if response.status_code in [429, 500, 503]:
+                        if attempt == 0:
+                            time.sleep(3)
+                            continue
+
                     break
 
+                result = response.json()
+
+                candidates = result.get("candidates", [])
+                if not candidates:
+                    last_error = (
+                        "Gemini returned no candidates: "
+                        + str(result)[:1000]
+                    )
+                    logger.error(last_error)
+                    break
+
+                parts = candidates[0].get("content", {}).get("parts", [])
+                answer = "".join(
+                    part.get("text", "") for part in parts
+                ).strip()
+
+                if answer:
+                    logger.info("Gemini success using %s", model)
+                    return answer
+
+                last_error = "Gemini returned an empty answer"
+                logger.error(last_error)
+                break
+
+            except requests.RequestException as error:
+                last_error = (
+                    "Gemini network error: "
+                    + str(error)
+                )
+                logger.exception("Gemini request failed")
+
                 if attempt == 0:
                     time.sleep(3)
 
-            except requests.RequestException:
-                if attempt == 0:
-                    time.sleep(3)
-
-    raise Exception("AI is temporarily busy. Please try again.")
+    raise Exception(last_error)
