@@ -1,6 +1,6 @@
-
 import os
 import time
+import base64
 import logging
 import requests
 
@@ -11,7 +11,7 @@ MODELS = [
     "gemini-3.5-flash-lite"
 ]
 
-def ask_ai(prompt):
+def generate_with_gemini(parts):
     api_key = os.environ.get("GEMINI_API_KEY")
 
     if not api_key:
@@ -36,10 +36,13 @@ def ask_ai(prompt):
                     },
                     json={
                         "contents": [
-                            {"parts": [{"text": prompt}]}
+                            {
+                                "role": "user",
+                                "parts": parts
+                            }
                         ]
                     },
-                    timeout=45
+                    timeout=90
                 )
 
                 if not response.ok:
@@ -62,8 +65,8 @@ def ask_ai(prompt):
                     break
 
                 result = response.json()
-
                 candidates = result.get("candidates", [])
+
                 if not candidates:
                     last_error = (
                         "Gemini returned no candidates: "
@@ -72,9 +75,12 @@ def ask_ai(prompt):
                     logger.error(last_error)
                     break
 
-                parts = candidates[0].get("content", {}).get("parts", [])
+                content = candidates[0].get("content", {})
+                response_parts = content.get("parts", [])
+
                 answer = "".join(
-                    part.get("text", "") for part in parts
+                    part.get("text", "")
+                    for part in response_parts
                 ).strip()
 
                 if answer:
@@ -86,13 +92,32 @@ def ask_ai(prompt):
                 break
 
             except requests.RequestException as error:
-                last_error = (
-                    "Gemini network error: "
-                    + str(error)
-                )
+                last_error = "Gemini network error: " + str(error)
                 logger.exception("Gemini request failed")
 
                 if attempt == 0:
                     time.sleep(3)
 
     raise Exception(last_error)
+
+
+def ask_ai(prompt):
+    return generate_with_gemini([
+        {"text": prompt}
+    ])
+
+
+def analyze_file_ai(prompt, file_bytes, mime_type):
+    encoded_file = base64.b64encode(file_bytes).decode("utf-8")
+
+    parts = [
+        {"text": prompt},
+        {
+            "inline_data": {
+                "mime_type": mime_type,
+                "data": encoded_file
+            }
+        }
+    ]
+
+    return generate_with_gemini(parts)
