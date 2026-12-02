@@ -31,7 +31,7 @@ import java.net.URL
 import java.util.Locale
 import kotlin.concurrent.thread
 
-private const val API_URL = "https://haq-ai-1.onrender.com"
+private const val API_URL = "https://haq-ai-test.onrender.com"
 
 data class LanguageOption(val name: String, val code: String)
 data class ChatMessage(val role: String, val message: String)
@@ -175,6 +175,7 @@ fun callHAQAI(
             connection.connectTimeout = 30000
             connection.readTimeout = 210000
             connection.doOutput = true
+
             connection.setRequestProperty(
                 "Content-Type",
                 "application/json; charset=UTF-8"
@@ -204,6 +205,7 @@ fun callHAQAI(
 
             if (json != null) {
                 val answer = json.optString(resultKey, "")
+
                 if (answer.isNotBlank()) {
                     answer
                 } else {
@@ -237,6 +239,7 @@ fun callHAQAI(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         setContent {
             MaterialTheme {
                 HAQAIApp()
@@ -365,7 +368,9 @@ fun HomeScreen(
             Column(modifier = Modifier.padding(18.dp)) {
                 Text("AI Assistant", style = MaterialTheme.typography.titleLarge)
                 Text("Ask questions using text or voice.")
+
                 Spacer(modifier = Modifier.height(12.dp))
+
                 Button(
                     onClick = onChat,
                     modifier = Modifier.fillMaxWidth()
@@ -382,7 +387,9 @@ fun HomeScreen(
                     style = MaterialTheme.typography.titleLarge
                 )
                 Text("Create a professional complaint letter.")
+
                 Spacer(modifier = Modifier.height(12.dp))
+
                 Button(
                     onClick = onComplaint,
                     modifier = Modifier.fillMaxWidth()
@@ -444,6 +451,7 @@ fun ChatScreen(
     fun startVoice() {
         try {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+
             intent.putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
@@ -454,6 +462,7 @@ fun ChatScreen(
                 language.code
             )
             intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now")
+
             voiceLauncher.launch(intent)
         } catch (e: Exception) {
             messages.add(
@@ -487,7 +496,6 @@ fun ChatScreen(
                     "haq_answer"
                 )
             } catch (_: Exception) {
-                // Voice may not be supported for every language.
             }
         }
     }
@@ -501,6 +509,7 @@ fun ChatScreen(
             TextButton(onClick = onBack) {
                 Text("← Back")
             }
+
             Text("HAQ AI Chat", style = MaterialTheme.typography.titleLarge)
         }
 
