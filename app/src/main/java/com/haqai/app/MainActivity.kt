@@ -179,17 +179,13 @@ fun callHAQAI(
                 "Content-Type",
                 "application/json; charset=UTF-8"
             )
-            connection.setRequestProperty(
-                "Accept",
-                "application/json"
-            )
+            connection.setRequestProperty("Accept", "application/json")
 
             connection.outputStream.use { output ->
                 output.write(body.toString().toByteArray(Charsets.UTF_8))
             }
 
             val status = connection.responseCode
-
             val stream = if (status in 200..299) {
                 connection.inputStream
             } else {
@@ -208,7 +204,6 @@ fun callHAQAI(
 
             if (json != null) {
                 val answer = json.optString(resultKey, "")
-
                 if (answer.isNotBlank()) {
                     answer
                 } else {
@@ -225,14 +220,10 @@ fun callHAQAI(
                     .replace(Regex("\\s+"), " ")
                     .take(250)
 
-                if (status !in 200..299) {
-                    "Server error (HTTP $status). $preview"
-                } else {
-                    "Server returned a webpage instead of JSON. Please try again. $preview"
-                }
+                "Server error (HTTP $status). $preview"
             }
         } catch (e: Exception) {
-            "Connection error: ${e.message ?: "Please check your internet connection."}"
+            "Connection error: ${e.message ?: "Check internet connection."}"
         } finally {
             connection?.disconnect()
         }
@@ -246,7 +237,6 @@ fun callHAQAI(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         setContent {
             MaterialTheme {
                 HAQAIApp()
@@ -376,7 +366,6 @@ fun HomeScreen(
                 Text("AI Assistant", style = MaterialTheme.typography.titleLarge)
                 Text("Ask questions using text or voice.")
                 Spacer(modifier = Modifier.height(12.dp))
-
                 Button(
                     onClick = onChat,
                     modifier = Modifier.fillMaxWidth()
@@ -394,7 +383,6 @@ fun HomeScreen(
                 )
                 Text("Create a professional complaint letter.")
                 Spacer(modifier = Modifier.height(12.dp))
-
                 Button(
                     onClick = onComplaint,
                     modifier = Modifier.fillMaxWidth()
@@ -499,7 +487,7 @@ fun ChatScreen(
                     "haq_answer"
                 )
             } catch (_: Exception) {
-                // Voice playback may not be supported for every language.
+                // Voice may not be supported for every language.
             }
         }
     }
@@ -586,26 +574,6 @@ fun ChatScreen(
         }
     }
 }
-
-
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text(complaint)
-                }
-            }
-
-            Button(
-                onClick = {
-                    clipboard.setText(AnnotatedString(complaint))
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Copy Complaint")
-            }
-        }
-    }
-}
-
 
 @Composable
 fun ComplaintScreen(
@@ -725,4 +693,3 @@ fun ComplaintScreen(
         }
     }
 }
-
