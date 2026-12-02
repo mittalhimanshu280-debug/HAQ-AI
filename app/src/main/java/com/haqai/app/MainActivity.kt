@@ -1,6 +1,6 @@
-
 package com.haqai.app
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
@@ -25,16 +25,27 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import java.util.UUID
 import kotlin.concurrent.thread
 
 private const val API_URL = "https://haq-ai-test.onrender.com"
+private const val PREFS_NAME = "haq_ai_storage"
+private const val HISTORY_KEY = "chat_history"
 
 data class LanguageOption(val name: String, val code: String)
 data class ChatMessage(val role: String, val message: String)
+
+data class ChatConversation(
+    val id: String,
+    val title: String,
+    val updatedAt: Long,
+    val messages: List<ChatMessage>
+)
 
 val languages = listOf(
     LanguageOption("English", "en-US"),
@@ -158,6 +169,72 @@ val languages = listOf(
     LanguageOption("Wolof", "wo-SN")
 )
 
+fun loadChatHistory(context: Context): List<ChatConversation> {
+    return try {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val array = JSONArray(prefs.getString(HISTORY_KEY, "[]") ?: "[]")
+        val result = mutableListOf<ChatConversation>()
+
+        for (i in 0 until array.length()) {
+            val item = array.getJSONObject(i)
+            val messageArray = item.optJSONArray("messages") ?: JSONArray()
+            val messages = mutableListOf<ChatMessage>()
+
+            for (j in 0 until messageArray.length()) {
+                val message = messageArray.getJSONObject(j)
+                messages.add(
+                    ChatMessage(
+                        message.optString("role"),
+                        message.optString("message")
+                    )
+                )
+            }
+
+            result.add(
+                ChatConversation(
+                    id = item.optString("id"),
+                    title = item.optString("title", "New Chat"),
+                    updatedAt = item.optLong("updatedAt"),
+                    messages = messages
+                )
+            )
+        }
+        result.sortedByDescending { it.updatedAt }
+    } catch (_: Exception) {
+        emptyList()
+    }
+}
+
+fun saveChatHistory(context: Context, conversations: List<ChatConversation>) {
+    try {
+        val array = JSONArray()
+
+        conversations.forEach { conversation ->
+            val item = JSONObject()
+            item.put("id", conversation.id)
+            item.put("title", conversation.title)
+            item.put("updatedAt", conversation.updatedAt)
+
+            val messageArray = JSONArray()
+            conversation.messages.forEach { message ->
+                val messageObject = JSONObject()
+                messageObject.put("role", message.role)
+                messageObject.put("message", message.message)
+                messageArray.put(messageObject)
+            }
+
+            item.put("messages", messageArray)
+            array.put(item)
+        }
+
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(HISTORY_KEY, array.toString())
+            .apply()
+    } catch (_: Exception) {
+    }
+}
+
 fun callHAQAI(
     endpoint: String,
     body: JSONObject,
@@ -199,13 +276,12 @@ fun callHAQAI(
 
             val json = try {
                 JSONObject(rawResponse)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 null
             }
 
             if (json != null) {
                 val answer = json.optString(resultKey, "")
-
                 if (answer.isNotBlank()) {
                     answer
                 } else {
@@ -250,24 +326,107 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun HAQAIApp() {
+    val context = LocalContext.current
+
+    val conversations = remember {
+        mutableStateListOf<ChatConversation>().apply {
+            addAll(loadChatHistory(context))
+        }
+    }
+
     var screen by remember { mutableStateOf("home") }
     var selectedLanguage by remember { mutableStateOf(languages[1]) }
+    var activeConversationId by remember { mutableStateOf<String?>(null) }
+
+    fun createNewChat() {
+        val conversation = ChatConversation(
+            id = UUID.randomUUID().toString(),
+            title = "New Chat",
+            updatedAt = System.currentTimeMillis(),
+            messages = listOf(
+                ChatMessage(
+                    "assistant",
+                    "Hello! I am HAQ AI. Ask me about your consumer rights."
+                )
+            )
+        )
+
+        conversations.add(0, conversation)
+        activeConversationId = conversation.id
+        saveChatHistory(context, conversations)
+        screen = "chat"
+    }
+
+    fun updateConversation(id: String, messages: List<ChatMessage>) {
+        val index = conversations.indexOfFirst { it.id == id }
+        if (index >= 0) {
+            val firstQuestion = messages.firstOrNull { it.role == "user" }?.message
+            val title = firstQuestion
+                ?.replace(Regex("\\s+"), " ")
+                ?.take(35)
+                ?.ifBlank { "New Chat" }
+                ?: conversations[index].title
+
+            conversations[index] = conversations[index].copy(
+                title = title,
+                updatedAt = System.currentTimeMillis(),
+                messages = messages.toList()
+            )
+
+            val sorted = conversations.sortedByDescending { it.updatedAt }
+            conversations.clear()
+            conversations.addAll(sorted)
+            saveChatHistory(context, conversations)
+        }
+    }
 
     BackHandler(enabled = screen != "home") {
-        screen = "home"
+        screen = if (screen == "chat") "history" else "home"
     }
 
     when (screen) {
         "home" -> HomeScreen(
             language = selectedLanguage,
             onLanguage = { selectedLanguage = it },
-            onChat = { screen = "chat" },
-            onComplaint = { screen = "complaint" }
+            onChat = { createNewChat() },
+            onComplaint = { screen = "complaint" },
+            onHistory = { screen = "history" }
         )
 
-        "chat" -> ChatScreen(
-            language = selectedLanguage,
-            onBack = { screen = "home" }
+        "chat" -> {
+            val conversation = conversations.firstOrNull {
+                it.id == activeConversationId
+            }
+
+            if (conversation != null) {
+                ChatScreen(
+                    language = selectedLanguage,
+                    conversation = conversation,
+                    onBack = { screen = "history" },
+                    onNewChat = { createNewChat() },
+                    onMessagesChanged = {
+                        updateConversation(conversation.id, it)
+                    }
+                )
+            } else {
+                screen = "history"
+            }
+        }
+
+        "history" -> HistoryScreen(
+            conversations = conversations,
+            onBack = { screen = "home" },
+            onOpen = {
+                activeConversationId = it
+                screen = "chat"
+            },
+            onNewChat = { createNewChat() },
+            onDelete = {
+                conversations.removeAll { conversation ->
+                    conversation.id == it
+                }
+                saveChatHistory(context, conversations)
+            }
         )
 
         "complaint" -> ComplaintScreen(
@@ -346,7 +505,8 @@ fun HomeScreen(
     language: LanguageOption,
     onLanguage: (LanguageOption) -> Unit,
     onChat: () -> Unit,
-    onComplaint: () -> Unit
+    onComplaint: () -> Unit,
+    onHistory: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -382,6 +542,22 @@ fun HomeScreen(
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(18.dp)) {
+                Text("Chat History", style = MaterialTheme.typography.titleLarge)
+                Text("Open your previous conversations.")
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedButton(
+                    onClick = onHistory,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("View Chat History")
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(18.dp)) {
                 Text(
                     "Complaint Generator",
                     style = MaterialTheme.typography.titleLarge
@@ -404,23 +580,106 @@ fun HomeScreen(
 }
 
 @Composable
+fun HistoryScreen(
+    conversations: List<ChatConversation>,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    onNewChat: () -> Unit,
+    onDelete: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            TextButton(onClick = onBack) {
+                Text("← Home")
+            }
+
+            Text(
+                "Chat History",
+                style = MaterialTheme.typography.titleLarge
+            )
+        }
+
+        Button(
+            onClick = onNewChat,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("+ New Chat")
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        if (conversations.isEmpty()) {
+            Text("No previous chats yet. Start a new conversation!")
+        } else {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(conversations, key = { it.id }) { conversation ->
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(
+                                conversation.title,
+                                style = MaterialTheme.typography.titleMedium
+                            )
+
+                            Text(
+                                "${conversation.messages.count { it.role == "user" }} messages",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = { onOpen(conversation.id) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Open Chat")
+                                }
+
+                                OutlinedButton(
+                                    onClick = { onDelete(conversation.id) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Delete")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun ChatScreen(
     language: LanguageOption,
-    onBack: () -> Unit
+    conversation: ChatConversation,
+    onBack: () -> Unit,
+    onNewChat: () -> Unit,
+    onMessagesChanged: (List<ChatMessage>) -> Unit
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
-    var question by remember { mutableStateOf("") }
-    var loading by remember { mutableStateOf(false) }
+    var question by remember(conversation.id) { mutableStateOf("") }
+    var loading by remember(conversation.id) { mutableStateOf(false) }
 
-    val messages = remember {
-        mutableStateListOf(
-            ChatMessage(
-                "assistant",
-                "Hello! I am HAQ AI. Ask me about your consumer rights."
-            )
-        )
+    val messages = remember(conversation.id) {
+        mutableStateListOf<ChatMessage>().apply {
+            addAll(conversation.messages)
+        }
     }
 
     val tts = remember(context) {
@@ -464,10 +723,11 @@ fun ChatScreen(
             intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now")
 
             voiceLauncher.launch(intent)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             messages.add(
                 ChatMessage("assistant", "Voice recognition is unavailable.")
             )
+            onMessagesChanged(messages.toList())
         }
     }
 
@@ -476,6 +736,8 @@ fun ChatScreen(
         if (text.isEmpty() || loading) return
 
         messages.add(ChatMessage("user", text))
+        onMessagesChanged(messages.toList())
+
         question = ""
         loading = true
 
@@ -485,6 +747,7 @@ fun ChatScreen(
 
         callHAQAI("/ask", body, "answer") { answer ->
             messages.add(ChatMessage("assistant", answer))
+            onMessagesChanged(messages.toList())
             loading = false
 
             try {
@@ -505,12 +768,22 @@ fun ChatScreen(
             .fillMaxSize()
             .padding(16.dp)
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
             TextButton(onClick = onBack) {
-                Text("← Back")
+                Text("← History")
             }
 
-            Text("HAQ AI Chat", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "HAQ AI Chat",
+                style = MaterialTheme.typography.titleLarge
+            )
+
+            TextButton(onClick = onNewChat) {
+                Text("+ New")
+            }
         }
 
         Text("Language: ${language.name}")
