@@ -1,21 +1,26 @@
+
 import os
 from flask import Flask, request, jsonify
+from ddgs import DDGS
 from ai_engine import ask_ai, analyze_file_ai
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024  # 12 MB
+
 
 @app.get("/")
 def home():
     return jsonify({
         "status": "HAQ AI server running",
         "platform": "HAQ AI",
-        "version": "3.0"
+        "version": "4.0"
     })
+
 
 @app.get("/health")
 def health():
     return jsonify({"status": "healthy"})
+
 
 @app.post("/ask")
 def ask():
@@ -43,6 +48,83 @@ def ask():
         return jsonify({
             "error": "HAQ AI is temporarily unavailable. Please try again."
         }), 503
+
+
+@app.post("/search")
+def live_search():
+    data = request.get_json(silent=True) or {}
+    query = str(data.get("query", "")).strip()
+    language = str(data.get("language", "Hindi")).strip()
+
+    if not query:
+        return jsonify({"error": "Search query is required"}), 400
+
+    if len(query) > 500:
+        return jsonify({"error": "Search query is too long"}), 400
+
+    try:
+        with DDGS() as ddgs:
+            raw_results = list(
+                ddgs.text(query, max_results=5)
+            )
+
+        sources = []
+
+        for item in raw_results:
+            title = str(item.get("title", "")).strip()
+            url = str(item.get("href", "")).strip()
+            snippet = str(item.get("body", "")).strip()
+
+            if title and url.startswith(("https://", "http://")):
+                sources.append({
+                    "title": title[:300],
+                    "url": url[:1000],
+                    "snippet": snippet[:1000]
+                })
+
+        if not sources:
+            return jsonify({
+                "answer": "No web results were found. Please try another search.",
+                "sources": []
+            })
+
+        search_context = ""
+
+        for index, source in enumerate(sources, start=1):
+            search_context += (
+                "\nSource " + str(index) + ":\n"
+                "Title: " + source["title"] + "\n"
+                "URL: " + source["url"] + "\n"
+                "Information: " + source["snippet"] + "\n"
+            )
+
+        prompt = (
+            "You are HAQ AI, an intelligent live web research assistant. "
+            "Answer the user's question in " + language + ". "
+            "Use the following live web search results as supporting context. "
+            "Give a clear, useful and well-organized answer. "
+            "Do not invent facts or claim that you verified something "
+            "that the search results do not support. "
+            "If sources disagree or information is incomplete, mention it. "
+            "The source links will be shown separately to the user. "
+            "\nUser question: " + query +
+            "\nWeb search results:\n" + search_context
+        )
+
+        answer = ask_ai(prompt)
+
+        return jsonify({
+            "answer": answer,
+            "sources": sources,
+            "query": query
+        })
+
+    except Exception:
+        app.logger.exception("Live web search error")
+        return jsonify({
+            "error": "Live Search is temporarily unavailable. Please try again."
+        }), 503
+
 
 @app.post("/complaint")
 def complaint():
@@ -73,6 +155,7 @@ def complaint():
         return jsonify({
             "error": "Complaint generator is temporarily unavailable."
         }), 503
+
 
 @app.post("/analyze-file")
 def analyze_file():
@@ -160,11 +243,13 @@ def analyze_file():
             "error": "File analysis is temporarily unavailable. Please try again."
         }), 503
 
+
 @app.errorhandler(413)
 def file_too_large(error):
     return jsonify({
         "error": "File is too large. Please select a file under 10 MB."
     }), 413
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000)
