@@ -2,4 +2,4 @@
 flask
 gunicorn
 requests
-
+ddgs>=9.0.0,<10
