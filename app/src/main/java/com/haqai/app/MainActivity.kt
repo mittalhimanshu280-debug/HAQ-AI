@@ -314,7 +314,7 @@ fun callHAQAI(
     }
 }
 
-// Live Web Search API
+ // Live Web Search API
 fun callHAQSearch(
     query: String,
     language: String,
@@ -340,51 +340,80 @@ fun callHAQSearch(
             )
             connection.setRequestProperty("Accept", "application/json")
 
-            val body = JSONObject()
-            body.put("query", query)
-            body.put("language", language)
+            val body = JSONObject().apply {
+                put("query", query)
+                put("language", language)
+            }
 
             connection.outputStream.use { output ->
                 output.write(body.toString().toByteArray(Charsets.UTF_8))
             }
 
             val status = connection.responseCode
-            val stream = if (status in 200..299) {
-                connection.inputStream
-            } else {
-                connection.errorStream
+            val contentType = connection.contentType ?: "Unknown"
+
+            val raw = try {
+                val stream = if (status in 200..299) {
+                    connection.inputStream
+                } else {
+                    connection.errorStream
+                }
+
+                stream?.bufferedReader()?.use { it.readText() } ?: ""
+            } catch (_: Exception) {
+                connection.errorStream?.bufferedReader()?.use {
+                    it.readText()
+                } ?: ""
             }
 
-            val raw = stream?.bufferedReader()?.use { it.readText() } ?: ""
-            val json = JSONObject(raw)
+            val json = try {
+                if (raw.trimStart().startsWith("{")) {
+                    JSONObject(raw)
+                } else {
+                    null
+                }
+            } catch (_: Exception) {
+                null
+            }
 
-            answer = json.optString("answer", "")
+            if (json == null) {
+                val preview = raw
+                    .replace(Regex("<[^>]*>"), " ")
+                    .replace(Regex("\\s+"), " ")
+                    .take(250)
 
-            val array = json.optJSONArray("sources") ?: JSONArray()
+                answer = "Server returned HTML/non-JSON response.\n" +
+                    "HTTP Status: $status\n" +
+                    "Content-Type: $contentType\n" +
+                    "Details: $preview"
+            } else {
+                answer = json.optString("answer", "")
 
-            for (i in 0 until array.length()) {
-                val item = array.optJSONObject(i) ?: continue
-                val title = item.optString("title", "Source")
-                val url = item.optString("url", "")
+                val array = json.optJSONArray("sources")
+                    ?: JSONArray()
 
-                if (url.startsWith("https://") || url.startsWith("http://")) {
-                    sources.add(title to url)
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONObject(i) ?: continue
+                    val title = item.optString("title", "Source")
+                    val url = item.optString("url", "")
+
+                    if (url.startsWith("https://") ||
+                        url.startsWith("http://")) {
+                        sources.add(title to url)
+                    }
+                }
+
+                if (answer.isBlank()) {
+                    answer = json.optString(
+                        "error",
+                        "Search failed. HTTP $status"
+                    )
                 }
             }
 
-            if (status !in 200..299 && answer.isBlank()) {
-                answer = json.optString(
-                    "error",
-                    "Search failed. HTTP $status"
-                )
-            }
-
-            if (answer.isBlank()) {
-                answer = "HAQ AI could not prepare an answer. Please try again."
-            }
-
         } catch (e: Exception) {
-            answer = "Live Search error: ${e.message ?: "Please try again."}"
+            answer = "Live Search connection error: " +
+                (e.message ?: "Please check your internet.")
         } finally {
             connection?.disconnect()
         }
@@ -394,6 +423,7 @@ fun callHAQSearch(
         }
     }
 }
+
 
 fun getFileName(context: Context, uri: Uri): String {
     var name = "selected_file"
