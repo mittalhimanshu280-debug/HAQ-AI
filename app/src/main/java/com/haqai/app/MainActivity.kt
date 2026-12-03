@@ -26,6 +26,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
@@ -202,6 +203,7 @@ fun loadChatHistory(context: Context): List<ChatConversation> {
                 )
             )
         }
+
         result.sortedByDescending { it.updatedAt }
     } catch (_: Exception) {
         emptyList()
@@ -308,6 +310,87 @@ fun callHAQAI(
 
         Handler(Looper.getMainLooper()).post {
             callback(result)
+        }
+    }
+}
+
+// Live Web Search API
+fun callHAQSearch(
+    query: String,
+    language: String,
+    callback: (String, List<Pair<String, String>>) -> Unit
+) {
+    thread {
+        var connection: HttpURLConnection? = null
+        var answer = ""
+        val sources = mutableListOf<Pair<String, String>>()
+
+        try {
+            connection = URL("$API_URL/search")
+                .openConnection() as HttpURLConnection
+
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 30000
+            connection.readTimeout = 210000
+            connection.doOutput = true
+
+            connection.setRequestProperty(
+                "Content-Type",
+                "application/json; charset=UTF-8"
+            )
+            connection.setRequestProperty("Accept", "application/json")
+
+            val body = JSONObject()
+            body.put("query", query)
+            body.put("language", language)
+
+            connection.outputStream.use { output ->
+                output.write(body.toString().toByteArray(Charsets.UTF_8))
+            }
+
+            val status = connection.responseCode
+            val stream = if (status in 200..299) {
+                connection.inputStream
+            } else {
+                connection.errorStream
+            }
+
+            val raw = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            val json = JSONObject(raw)
+
+            answer = json.optString("answer", "")
+
+            val array = json.optJSONArray("sources") ?: JSONArray()
+
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val title = item.optString("title", "Source")
+                val url = item.optString("url", "")
+
+                if (url.startsWith("https://") || url.startsWith("http://")) {
+                    sources.add(title to url)
+                }
+            }
+
+            if (status !in 200..299 && answer.isBlank()) {
+                answer = json.optString(
+                    "error",
+                    "Search failed. HTTP $status"
+                )
+            }
+
+            if (answer.isBlank()) {
+                answer = "HAQ AI could not prepare an answer. Please try again."
+            }
+
+        } catch (e: Exception) {
+            answer = "Live Search error: ${e.message ?: "Please try again."}"
+        } finally {
+            connection?.disconnect()
+        }
+
+        Handler(Looper.getMainLooper()).post {
+            callback(answer, sources)
         }
     }
 }
@@ -488,7 +571,7 @@ fun HAQAIApp() {
             messages = listOf(
                 ChatMessage(
                     "assistant",
-                    "Hello! I am HAQ AI. Ask me about your consumer rights."
+                    "Hello! I am HAQ AI. Ask me anything."
                 )
             )
         )
@@ -501,6 +584,7 @@ fun HAQAIApp() {
 
     fun updateConversation(id: String, messages: List<ChatMessage>) {
         val index = conversations.indexOfFirst { it.id == id }
+
         if (index >= 0) {
             val firstQuestion = messages.firstOrNull {
                 it.role == "user"
@@ -670,7 +754,7 @@ fun HomeScreen(
         Text("HAQ AI", style = MaterialTheme.typography.headlineLarge)
 
         Text(
-            "Your Global Consumer Rights Assistant",
+            "Your Global AI Assistant",
             style = MaterialTheme.typography.titleMedium
         )
 
@@ -679,7 +763,7 @@ fun HomeScreen(
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(18.dp)) {
                 Text("AI Assistant", style = MaterialTheme.typography.titleLarge)
-                Text("Ask questions using text or voice.")
+                Text("Ask questions using text or voice. Turn on Live Search for web research.")
 
                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -740,7 +824,7 @@ fun HomeScreen(
             }
         }
 
-        Text("HAQ AI • Consumer Rights Assistant")
+        Text("HAQ AI • Your Global AI Assistant")
     }
 }
 
@@ -834,9 +918,11 @@ fun ChatScreen(
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val uriHandler = LocalUriHandler.current
 
     var question by remember(conversation.id) { mutableStateOf("") }
     var loading by remember(conversation.id) { mutableStateOf(false) }
+    var liveSearch by remember(conversation.id) { mutableStateOf(false) }
 
     val messages = remember(conversation.id) {
         mutableStateListOf<ChatMessage>().apply {
@@ -899,24 +985,57 @@ fun ChatScreen(
         question = ""
         loading = true
 
-        val body = JSONObject()
-        body.put("question", text)
-        body.put("language", language.name)
+        if (liveSearch) {
+            callHAQSearch(text, language.name) { answer, sources ->
+                val combined = buildString {
+                    append(answer)
 
-        callHAQAI("/ask", body, "answer") { answer ->
-            messages.add(ChatMessage("assistant", answer))
-            onMessagesChanged(messages.toList())
-            loading = false
+                    if (sources.isNotEmpty()) {
+                        append("\n\n[[HAQ_SOURCES]]\n")
+                        sources.forEach { source ->
+                            append(source.first)
+                            append("|||")
+                            append(source.second)
+                            append("\n")
+                        }
+                    }
+                }
 
-            try {
-                tts.language = Locale.forLanguageTag(language.code)
-                tts.speak(
-                    answer,
-                    TextToSpeech.QUEUE_FLUSH,
-                    null,
-                    "haq_answer"
-                )
-            } catch (_: Exception) {
+                messages.add(ChatMessage("assistant", combined))
+                onMessagesChanged(messages.toList())
+                loading = false
+
+                try {
+                    tts.language = Locale.forLanguageTag(language.code)
+                    tts.speak(
+                        answer,
+                        TextToSpeech.QUEUE_FLUSH,
+                        null,
+                        "haq_search_answer"
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        } else {
+            val body = JSONObject()
+            body.put("question", text)
+            body.put("language", language.name)
+
+            callHAQAI("/ask", body, "answer") { answer ->
+                messages.add(ChatMessage("assistant", answer))
+                onMessagesChanged(messages.toList())
+                loading = false
+
+                try {
+                    tts.language = Locale.forLanguageTag(language.code)
+                    tts.speak(
+                        answer,
+                        TextToSpeech.QUEUE_FLUSH,
+                        null,
+                        "haq_answer"
+                    )
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -942,6 +1061,31 @@ fun ChatScreen(
         }
 
         Text("Language: ${language.name}")
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "🌐 Live Web Search",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    if (liveSearch) "Internet search enabled" else "Normal AI chat",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+
+            Switch(
+                checked = liveSearch,
+                onCheckedChange = { liveSearch = it },
+                enabled = !loading
+            )
+        }
+
         HorizontalDivider()
 
         LazyColumn(
@@ -951,6 +1095,18 @@ fun ChatScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(messages) { message ->
+                val parts = message.message.split(
+                    "\n\n[[HAQ_SOURCES]]\n",
+                    limit = 2
+                )
+
+                val mainText = parts.first()
+                val sourceLines = if (parts.size > 1) {
+                    parts[1].lines().filter { it.contains("|||") }
+                } else {
+                    emptyList()
+                }
+
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(
@@ -958,12 +1114,48 @@ fun ChatScreen(
                             style = MaterialTheme.typography.labelLarge
                         )
 
-                        Text(message.message)
+                        Text(mainText)
+
+                        if (sourceLines.isNotEmpty()) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+
+                            Text(
+                                "Web Sources",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+
+                            sourceLines.forEach { line ->
+                                val sourceParts = line.split("|||", limit = 2)
+
+                                if (sourceParts.size == 2) {
+                                    val title = sourceParts[0]
+                                    val url = sourceParts[1]
+
+                                    Text(
+                                        "🔗 $title",
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                try {
+                                                    uriHandler.openUri(url)
+                                                } catch (_: Exception) {
+                                                }
+                                            }
+                                            .padding(vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
 
                         if (message.role == "assistant") {
                             TextButton(
                                 onClick = {
-                                    clipboard.setText(AnnotatedString(message.message))
+                                    clipboard.setText(
+                                        AnnotatedString(message.message)
+                                    )
                                 }
                             ) {
                                 Text("Copy")
@@ -976,7 +1168,13 @@ fun ChatScreen(
             if (loading) {
                 item {
                     CircularProgressIndicator()
-                    Text("HAQ AI is thinking...")
+                    Text(
+                        if (liveSearch) {
+                            "Searching the web and preparing your answer..."
+                        } else {
+                            "HAQ AI is thinking..."
+                        }
+                    )
                 }
             }
         }
@@ -984,7 +1182,15 @@ fun ChatScreen(
         OutlinedTextField(
             value = question,
             onValueChange = { question = it },
-            label = { Text("Write your question") },
+            label = {
+                Text(
+                    if (liveSearch) {
+                        "Search anything on the internet"
+                    } else {
+                        "Write your question"
+                    }
+                )
+            },
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -1004,7 +1210,7 @@ fun ChatScreen(
                 modifier = Modifier.weight(1f),
                 enabled = !loading && question.isNotBlank()
             ) {
-                Text("Send")
+                Text(if (liveSearch) "🔎 Search" else "Send")
             }
         }
     }
@@ -1120,6 +1326,7 @@ fun FileAIScreen(
         Button(
             onClick = {
                 val uri = selectedUri
+
                 if (uri != null && !loading &&
                     (selectedTask != "ask" || question.isNotBlank())
                 ) {
@@ -1180,6 +1387,7 @@ fun FileAIScreen(
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, answer)
                     }
+
                     context.startActivity(
                         Intent.createChooser(shareIntent, "Share AI result")
                     )
