@@ -63,10 +63,34 @@ def live_search():
         return jsonify({"error": "Search query is too long"}), 400
 
     try:
-        with DDGS() as ddgs:
+        raw_results = []
+
+for backend in ("google", "bing", "brave", "duckduckgo"):
+    try:
+        with DDGS(timeout=12) as ddgs:
             raw_results = list(
-                ddgs.text(query, max_results=5)
+                ddgs.text(
+                    query,
+                    region="in-en",
+                    max_results=5,
+                    backend=backend
+                )
             )
+
+        if raw_results:
+            break
+
+    except Exception as search_error:
+        app.logger.warning(
+            "Search backend %s failed: %s",
+            backend,
+            search_error
+        )
+
+if not raw_results:
+    return jsonify({
+        "error": "All search providers are temporarily unavailable."
+    }), 503
 
         sources = []
 
