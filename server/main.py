@@ -138,16 +138,7 @@ if not raw_results:
         answer = ask_ai(prompt)
 
         return jsonify({
-            "answer": answer,
-            "sources": sources,
-            "query": query
-        })
-
-    except Exception:
-        app.logger.exception("Live web search error")
-        return jsonify({
-            "error": "Live Search is temporarily unavailable. Please try again."
-        }), 503
+            "answer"
 
 
 @app.post("/complaint")
