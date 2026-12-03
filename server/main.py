@@ -1,11 +1,10 @@
 
-import os
 from flask import Flask, request, jsonify
 from ddgs import DDGS
 from ai_engine import ask_ai, analyze_file_ai
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024  # 12 MB
+app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024
 
 
 @app.get("/")
@@ -13,7 +12,7 @@ def home():
     return jsonify({
         "status": "HAQ AI server running",
         "platform": "HAQ AI",
-        "version": "4.0"
+        "version": "4.1"
     })
 
 
@@ -62,83 +61,89 @@ def live_search():
     if len(query) > 500:
         return jsonify({"error": "Search query is too long"}), 400
 
-    try:
-        raw_results = []
+    raw_results = []
 
-for backend in ("google", "bing", "brave", "duckduckgo"):
-    try:
-        with DDGS(timeout=12) as ddgs:
-            raw_results = list(
-                ddgs.text(
-                    query,
-                    region="in-en",
-                    max_results=5,
-                    backend=backend
+    # Try multiple search providers
+    for backend in ("google", "bing", "brave", "duckduckgo"):
+        try:
+            with DDGS(timeout=12) as ddgs:
+                raw_results = list(
+                    ddgs.text(
+                        query,
+                        region="in-en",
+                        max_results=5,
+                        backend=backend
+                    )
                 )
-            )
 
-        if raw_results:
-            break
+            if raw_results:
+                app.logger.info("Search succeeded using %s", backend)
+                break
 
-    except Exception as search_error:
-        app.logger.warning(
-            "Search backend %s failed: %s",
-            backend,
-            search_error
-        )
+        except Exception:
+            app.logger.exception("Search provider %s failed", backend)
 
-if not raw_results:
-    return jsonify({
-        "error": "All search providers are temporarily unavailable."
-    }), 503
+    if not raw_results:
+        return jsonify({
+            "error": "All search providers are temporarily unavailable."
+        }), 503
 
-        sources = []
+    sources = []
 
-        for item in raw_results:
-            title = str(item.get("title", "")).strip()
-            url = str(item.get("href", "")).strip()
-            snippet = str(item.get("body", "")).strip()
+    for item in raw_results:
+        title = str(item.get("title", "")).strip()
+        url = str(item.get("href", "")).strip()
+        snippet = str(item.get("body", "")).strip()
 
-            if title and url.startswith(("https://", "http://")):
-                sources.append({
-                    "title": title[:300],
-                    "url": url[:1000],
-                    "snippet": snippet[:1000]
-                })
-
-        if not sources:
-            return jsonify({
-                "answer": "No web results were found. Please try another search.",
-                "sources": []
+        if title and url.startswith(("https://", "http://")):
+            sources.append({
+                "title": title[:300],
+                "url": url[:1000],
+                "snippet": snippet[:1000]
             })
 
-        search_context = ""
+    if not sources:
+        return jsonify({
+            "answer": "No usable web results were found.",
+            "sources": []
+        })
 
-        for index, source in enumerate(sources, start=1):
-            search_context += (
-                "\nSource " + str(index) + ":\n"
-                "Title: " + source["title"] + "\n"
-                "URL: " + source["url"] + "\n"
-                "Information: " + source["snippet"] + "\n"
-            )
+    search_context = ""
 
-        prompt = (
-            "You are HAQ AI, an intelligent live web research assistant. "
-            "Answer the user's question in " + language + ". "
-            "Use the following live web search results as supporting context. "
-            "Give a clear, useful and well-organized answer. "
-            "Do not invent facts or claim that you verified something "
-            "that the search results do not support. "
-            "If sources disagree or information is incomplete, mention it. "
-            "The source links will be shown separately to the user. "
-            "\nUser question: " + query +
-            "\nWeb search results:\n" + search_context
+    for index, source in enumerate(sources, start=1):
+        search_context += (
+            "\nSource " + str(index) + ":\n"
+            "Title: " + source["title"] + "\n"
+            "URL: " + source["url"] + "\n"
+            "Information: " + source["snippet"] + "\n"
         )
 
+    prompt = (
+        "You are HAQ AI, an intelligent live web research assistant. "
+        "Answer the user's question in " + language + ". "
+        "Use the following live web search results as supporting context. "
+        "Give a clear and useful answer. "
+        "Do not invent facts or claim verification without evidence. "
+        "Mention uncertainty when needed. "
+        "Source links will be shown separately. "
+        "\nUser question: " + query +
+        "\nWeb search results:\n" + search_context
+    )
+
+    try:
         answer = ask_ai(prompt)
 
         return jsonify({
-            "answer"
+            "answer": answer,
+            "sources": sources,
+            "query": query
+        })
+
+    except Exception:
+        app.logger.exception("Live Search AI answer error")
+        return jsonify({
+            "error": "Search results found, but AI answer is temporarily unavailable."
+        }), 503
 
 
 @app.post("/complaint")
@@ -177,7 +182,9 @@ def analyze_file():
     uploaded_file = request.files.get("file")
 
     if not uploaded_file or not uploaded_file.filename:
-        return jsonify({"error": "Please select an image or PDF file"}), 400
+        return jsonify({
+            "error": "Please select an image or PDF file"
+        }), 400
 
     mime_type = (uploaded_file.mimetype or "").lower()
 
@@ -211,25 +218,27 @@ def analyze_file():
         instruction = (
             "Act as a careful document scanner and data extractor. "
             "Read the uploaded bill, invoice, receipt or document. "
-            "Extract the available information in a neat format: "
-            "company or shop name, document date, invoice or bill number, "
-            "customer details if visible, item names, quantities, prices, "
-            "subtotal, tax, discount and final total. "
+            "Extract company name, date, bill number, customer details, "
+            "item names, quantities, prices, subtotal, tax, discount "
+            "and final total. "
             "If a field is missing or unreadable, write 'Not visible'. "
             "Do not guess or invent any value."
         )
+
     elif task == "ask":
         instruction = (
             "Answer the user's question using the uploaded file as context. "
             "If the answer is not present in the file, say so clearly. "
             "Do not invent information. User question: " + question
         )
+
     elif task == "summarize":
         instruction = (
             "Summarize the uploaded file clearly. Explain its important "
             "points, dates, amounts, names and any action required. "
             "Do not invent missing information."
         )
+
     else:
         instruction = (
             "Carefully inspect the uploaded image or PDF. Explain what it "
@@ -246,12 +255,14 @@ def analyze_file():
 
     try:
         answer = analyze_file_ai(prompt, file_bytes, mime_type)
+
         return jsonify({
             "answer": answer,
             "filename": uploaded_file.filename,
             "file_type": mime_type,
             "task": task
         })
+
     except Exception:
         app.logger.exception("File analysis error")
         return jsonify({
