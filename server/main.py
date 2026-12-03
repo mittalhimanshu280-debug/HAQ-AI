@@ -1,4 +1,5 @@
 
+import re
 from flask import Flask, request, jsonify
 from ddgs import DDGS
 from ai_engine import ask_ai, analyze_file_ai
@@ -12,13 +13,181 @@ def home():
     return jsonify({
         "status": "HAQ AI server running",
         "platform": "HAQ AI",
-        "version": "4.1"
+        "version": "4.2"
     })
 
 
 @app.get("/health")
 def health():
     return jsonify({"status": "healthy"})
+
+
+def clean_text(value):
+    return re.sub(r"\s+", " ", str(value or "")).strip()
+
+
+def is_ai_query(query):
+    q = query.lower()
+    return any(term in q for term in [
+        " ai ", " ai", "ai ", "artificial intelligence",
+        "machine learning", "generative ai", "chatgpt",
+        "llm", "एआई", "कृत्रिम बुद्धिमत्ता"
+    ])
+
+
+def is_news_query(query):
+    q = query.lower()
+    return any(term in q for term in [
+        "news", "latest", "today", "recent", "current",
+        "updates", "breaking", "समाचार", "ताजा", "आज"
+    ])
+
+
+def relevant_score(query, item):
+    title = clean_text(item.get("title", "")).lower()
+    body = clean_text(item.get("body", "")).lower()
+    combined = title + " " + body
+
+    words = re.findall(r"[a-zA-Z]{3,}", query.lower())
+    stop_words = {
+        "the", "and", "for", "with", "from", "latest",
+        "news", "today", "current", "recent", "about",
+        "what", "when", "where", "how", "india"
+    }
+
+    keywords = set(w for w in words if w not in stop_words)
+    score = 0
+
+    for word in keywords:
+        if word in title:
+            score += 3
+        elif word in body:
+            score += 1
+
+    if is_ai_query(query):
+        ai_terms = [
+            "artificial intelligence", "machine learning",
+            "generative ai", " ai ", "chatgpt",
+            "large language model", "deep learning"
+        ]
+
+        if any(term in " " + combined + " " for term in ai_terms):
+            score += 5
+        else:
+            return 0
+
+    if is_news_query(query):
+        news_terms = [
+            "announced", "launch", "launched", "report",
+            "today", "2026", "2025", "latest", "news",
+            "policy", "funding", "startup", "update"
+        ]
+
+        if any(term in combined for term in news_terms):
+            score += 2
+
+    return score
+
+
+def search_web(query):
+    collected = []
+    seen_urls = set()
+
+    # For news queries, try the dedicated news search first.
+    if is_news_query(query):
+        try:
+            with DDGS(timeout=15) as ddgs:
+                news_results = list(
+                    ddgs.news(
+                        query,
+                        region="in-en",
+                        safesearch="moderate",
+                        timelimit="m",
+                        max_results=8
+                    )
+                )
+
+            for item in news_results:
+                item = dict(item)
+                item["body"] = (
+                    item.get("body")
+                    or item.get("excerpt")
+                    or item.get("description")
+                    or ""
+                )
+                item["href"] = (
+                    item.get("url")
+                    or item.get("href")
+                    or ""
+                )
+                collected.append(item)
+
+        except Exception:
+            app.logger.exception("News search failed")
+
+    # Also search the normal web across available providers.
+    for backend in ("google", "bing", "brave", "duckduckgo"):
+        try:
+            with DDGS(timeout=12) as ddgs:
+                results = list(
+                    ddgs.text(
+                        query,
+                        region="in-en",
+                        max_results=8,
+                        backend=backend
+                    )
+                )
+
+            collected.extend(results)
+
+        except Exception:
+            app.logger.exception(
+                "Web search provider %s failed", backend
+            )
+
+    ranked = []
+
+    for item in collected:
+        title = clean_text(item.get("title"))
+        url = clean_text(
+            item.get("href") or item.get("url")
+        )
+        snippet = clean_text(
+            item.get("body")
+            or item.get("excerpt")
+            or item.get("description")
+        )
+
+        if not title or not url.startswith(("https://", "http://")):
+            continue
+
+        if url in seen_urls:
+            continue
+
+        seen_urls.add(url)
+
+        score = relevant_score(query, {
+            "title": title,
+            "body": snippet
+        })
+
+        # For AI searches, reject results unrelated to AI.
+        if is_ai_query(query) and score == 0:
+            continue
+
+        ranked.append({
+            "title": title[:300],
+            "url": url[:1000],
+            "snippet": snippet[:1000],
+            "score": score,
+            "date": clean_text(
+                item.get("date") or item.get("published")
+            )[:100]
+        })
+
+    ranked.sort(key=lambda x: x["score"], reverse=True)
+
+    return ranked[:8]
 
 
 @app.post("/ask")
@@ -61,76 +230,57 @@ def live_search():
     if len(query) > 500:
         return jsonify({"error": "Search query is too long"}), 400
 
-    raw_results = []
+    try:
+        ranked_results = search_web(query)
 
-    # Try multiple search providers
-    for backend in ("google", "bing", "brave", "duckduckgo"):
-        try:
-            with DDGS(timeout=12) as ddgs:
-                raw_results = list(
-                    ddgs.text(
-                        query,
-                        region="in-en",
-                        max_results=5,
-                        backend=backend
-                    )
-                )
+        if not ranked_results:
+            return jsonify({
+                "error": (
+                    "No sufficiently relevant search results found. "
+                    "Please try a more specific search query."
+                ),
+                "sources": [],
+                "query": query
+            }), 404
 
-            if raw_results:
-                app.logger.info("Search succeeded using %s", backend)
-                break
+        sources = []
 
-        except Exception:
-            app.logger.exception("Search provider %s failed", backend)
-
-    if not raw_results:
-        return jsonify({
-            "error": "All search providers are temporarily unavailable."
-        }), 503
-
-    sources = []
-
-    for item in raw_results:
-        title = str(item.get("title", "")).strip()
-        url = str(item.get("href", "")).strip()
-        snippet = str(item.get("body", "")).strip()
-
-        if title and url.startswith(("https://", "http://")):
+        for item in ranked_results:
             sources.append({
-                "title": title[:300],
-                "url": url[:1000],
-                "snippet": snippet[:1000]
+                "title": item["title"],
+                "url": item["url"],
+                "snippet": item["snippet"],
+                "date": item["date"]
             })
 
-    if not sources:
-        return jsonify({
-            "answer": "No usable web results were found.",
-            "sources": []
-        })
+        search_context = ""
 
-    search_context = ""
+        for index, source in enumerate(sources, start=1):
+            search_context += (
+                "\nSource " + str(index) + ":\n"
+                "Title: " + source["title"] + "\n"
+                "URL: " + source["url"] + "\n"
+                "Date: " + (source["date"] or "Not provided") + "\n"
+                "Information: " + source["snippet"] + "\n"
+            )
 
-    for index, source in enumerate(sources, start=1):
-        search_context += (
-            "\nSource " + str(index) + ":\n"
-            "Title: " + source["title"] + "\n"
-            "URL: " + source["url"] + "\n"
-            "Information: " + source["snippet"] + "\n"
+        prompt = (
+            "You are HAQ AI, an intelligent live web research assistant. "
+            "Answer the user's question in " + language + ". "
+            "Use the supplied search results as evidence. "
+            "Prioritize recent information when the question asks for news "
+            "or latest updates. "
+            "Explain important facts clearly and mention dates when available. "
+            "Compare sources if they disagree. "
+            "Never invent facts, dates, statistics or events. "
+            "Do not claim that information is verified if it is not. "
+            "If the sources are insufficient, clearly say what is missing. "
+            "Do not use general background information as recent news. "
+            "Source links will be displayed separately. "
+            "\nUser question: " + query +
+            "\nSearch results:\n" + search_context
         )
 
-    prompt = (
-        "You are HAQ AI, an intelligent live web research assistant. "
-        "Answer the user's question in " + language + ". "
-        "Use the following live web search results as supporting context. "
-        "Give a clear and useful answer. "
-        "Do not invent facts or claim verification without evidence. "
-        "Mention uncertainty when needed. "
-        "Source links will be shown separately. "
-        "\nUser question: " + query +
-        "\nWeb search results:\n" + search_context
-    )
-
-    try:
         answer = ask_ai(prompt)
 
         return jsonify({
@@ -140,9 +290,9 @@ def live_search():
         })
 
     except Exception:
-        app.logger.exception("Live Search AI answer error")
+        app.logger.exception("Live Search error")
         return jsonify({
-            "error": "Search results found, but AI answer is temporarily unavailable."
+            "error": "Live Search is temporarily unavailable."
         }), 503
 
 
