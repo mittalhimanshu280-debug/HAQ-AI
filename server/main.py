@@ -2,6 +2,7 @@
 import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from urllib.parse import urlsplit
 
 from flask import Flask, request, jsonify
 from ddgs import DDGS
@@ -13,17 +14,16 @@ app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024
 
 INDIA_TZ = ZoneInfo("Asia/Kolkata")
 
-EN_STOP = {
-    "the", "and", "for", "with", "from", "latest", "news",
-    "today", "current", "recent", "about", "what", "when",
-    "where", "how", "india", "2026", "2025", "tell", "me"
-}
+TEXT_BACKENDS = "google,bing,duckduckgo"
+NEWS_BACKENDS = "bing,duckduckgo"
 
-HI_STOP = {
-    "में", "का", "की", "के", "और", "है", "हैं", "को",
-    "से", "पर", "क्या", "कैसे", "कब", "बताओ", "बताएं",
-    "आज", "ताजा", "नवीनतम", "संबंधित", "जुड़ी", "जुड़े"
-}
+OFFICIAL_DOMAINS = (
+    "pib.gov.in",
+    "meity.gov.in",
+    "indiaai.gov.in",
+    "digitalindia.gov.in",
+    "india.gov.in"
+)
 
 AI_TERMS = [
     "artificial intelligence",
@@ -35,11 +35,27 @@ AI_TERMS = [
     "chatgpt",
     "openai",
     "google gemini",
+    "indiaai",
+    "ai mission",
     " ai ",
     "एआई",
     "कृत्रिम बुद्धिमत्ता",
     "मशीन लर्निंग"
 ]
+
+EN_STOP = {
+    "the", "and", "for", "with", "from", "latest",
+    "news", "today", "current", "recent", "about",
+    "what", "when", "where", "how", "india",
+    "2026", "2025", "tell", "me"
+}
+
+HI_STOP = {
+    "में", "का", "की", "के", "और", "है", "हैं",
+    "को", "से", "पर", "क्या", "कैसे", "कब",
+    "बताओ", "बताएं", "आज", "ताजा", "नवीनतम",
+    "संबंधित", "जुड़ी", "जुड़े"
+}
 
 
 def today_india():
@@ -64,9 +80,14 @@ def parse_publication_date(value):
         pass
 
     formats = [
-        "%Y-%m-%d", "%Y/%m/%d", "%d-%m-%Y",
-        "%d/%m/%Y", "%b %d, %Y", "%B %d, %Y",
-        "%d %b %Y", "%d %B %Y"
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+        "%d-%m-%Y",
+        "%d/%m/%Y",
+        "%b %d, %Y",
+        "%B %d, %Y",
+        "%d %b %Y",
+        "%d %B %Y"
     ]
 
     for fmt in formats:
@@ -91,70 +112,96 @@ def is_news_query(query):
     q = query.lower()
 
     terms = [
-        "news", "latest", "today", "recent", "current",
-        "breaking", "updates", "समाचार", "ताजा",
-        "आज", "नई खबर", "नवीनतम", "घोषणा"
+        "news", "latest", "today", "recent",
+        "current", "breaking", "updates",
+        "समाचार", "ताजा", "आज", "नई खबर",
+        "नवीनतम", "घोषणा", "घोषणाएं",
+        "खबर", "खबरें", "खबरों"
     ]
 
     return any(term in q for term in terms)
 
 
+def is_government_query(query):
+    q = query.lower()
+
+    terms = [
+        "government", "सरकार", "सरकारी",
+        "मंत्रालय", "घोषणा", "नीति",
+        "योजना", "पॉलिसी", "ministry",
+        "policy", "official"
+    ]
+
+    return any(term in q for term in terms)
+
+
+def is_official_url(url):
+    try:
+        host = urlsplit(url).hostname or ""
+        host = host.lower().removeprefix("www.")
+
+        return any(
+            host == domain or host.endswith("." + domain)
+            for domain in OFFICIAL_DOMAINS
+        )
+    except Exception:
+        return False
+
+
 def query_variants(query):
     variants = [query]
 
-    q = query.lower()
+    if is_ai_query(query):
+        if is_government_query(query):
+            variants.append(
+                "India artificial intelligence AI government "
+                "announcements policies schemes 2026"
+            )
 
-    # Better English search phrase for Indian AI government news.
-    india_words = ["india", "भारत", "भारतीय"]
-    government_words = [
-        "government", "सरकार", "सरकारी", "मंत्रालय",
-        "घोषणा", "नीति", "योजना"
-    ]
+            variants.append(
+                "site:pib.gov.in OR site:meity.gov.in "
+                "OR site:indiaai.gov.in "
+                "India artificial intelligence AI 2026"
+            )
 
-    if (
-        is_ai_query(query)
-        and any(word in q for word in india_words)
-        and any(word in q for word in government_words)
-    ):
-        variants.append(
-            "India artificial intelligence AI government "
-            "latest announcements policies 2026"
-        )
+        elif is_news_query(query):
+            variants.append(
+                "India latest artificial intelligence AI news 2026"
+            )
 
-    # Remove duplicates while preserving order.
     return list(dict.fromkeys(variants))
 
 
-def relevant_score(query, title, snippet):
+def relevant_score(query, title, snippet, url):
     title = title.lower()
     body = snippet.lower()
     combined = " " + title + " " + body + " "
 
-    query_words = re.findall(r"[^\W_]+", query.lower())
+    words = re.findall(r"[^\W_]+", query.lower())
 
     keywords = {
-        word for word in query_words
+        word for word in words
         if len(word) >= 2
         and word not in EN_STOP
         and word not in HI_STOP
     }
 
     score = 0
-    matched = 0
 
     for word in keywords:
         if word in title:
             score += 4
-            matched += 1
         elif word in body:
             score += 1
-            matched += 1
 
     if is_ai_query(query):
         if any(term in combined for term in AI_TERMS):
             score += 5
         else:
             return 0
+
+    if is_government_query(query) and is_official_url(url):
+        score += 8
 
     return score
 
@@ -167,21 +214,22 @@ def search_web(query):
 
     for search_query in variants:
 
-        # Dedicated news search.
+        # News search uses Bing and DuckDuckGo news engines.
         if is_news_query(query):
             try:
-                with DDGS(timeout=7) as ddgs:
-                    results = list(
+                with DDGS(timeout=8) as ddgs:
+                    news_results = list(
                         ddgs.news(
                             search_query,
                             region="in-en",
                             safesearch="moderate",
                             timelimit="m",
-                            max_results=6
+                            max_results=6,
+                            backend=NEWS_BACKENDS
                         )
                     )
 
-                for item in results:
+                for item in news_results:
                     item = dict(item)
                     item["_search_type"] = "news"
                     collected.append(item)
@@ -189,30 +237,26 @@ def search_web(query):
             except Exception:
                 app.logger.exception("News search failed")
 
-        # Try independent text search backends.
-        # Do not stop after the first backend returns results.
-        for backend in ("bing", "duckduckgo"):
-            try:
-                with DDGS(timeout=7) as ddgs:
-                    results = list(
-                        ddgs.text(
-                            search_query,
-                            region="in-en",
-                            safesearch="moderate",
-                            max_results=6,
-                            backend=backend
-                        )
+        # One request combines Google, Bing and DuckDuckGo.
+        try:
+            with DDGS(timeout=8) as ddgs:
+                web_results = list(
+                    ddgs.text(
+                        search_query,
+                        region="in-en",
+                        safesearch="moderate",
+                        max_results=8,
+                        backend=TEXT_BACKENDS
                     )
-
-                for item in results:
-                    item = dict(item)
-                    item["_search_type"] = backend
-                    collected.append(item)
-
-            except Exception:
-                app.logger.exception(
-                    "Search backend %s failed", backend
                 )
+
+            for item in web_results:
+                item = dict(item)
+                item["_search_type"] = "web"
+                collected.append(item)
+
+        except Exception:
+            app.logger.exception("Combined web search failed")
 
     ranked = []
     today = today_india()
@@ -230,7 +274,10 @@ def search_web(query):
             or item.get("description")
         )
 
-        if not title or not url.startswith(("https://", "http://")):
+        if not title:
+            continue
+
+        if not url.startswith(("https://", "http://")):
             continue
 
         if url in seen_urls:
@@ -238,20 +285,14 @@ def search_web(query):
 
         seen_urls.add(url)
 
-        score = relevant_score(query, title, snippet)
+        score = relevant_score(
+            query,
+            title,
+            snippet,
+            url
+        )
 
-        # Reject unrelated results for AI-specific searches.
         if is_ai_query(query) and score == 0:
-            continue
-
-        # Reject obvious mismatches for short Latin queries.
-        query_words = re.findall(r"[a-zA-Z]{4,}", query.lower())
-
-        if (
-            len(query_words) == 1
-            and query_words[0] not in EN_STOP
-            and query_words[0] not in (title + " " + snippet).lower()
-        ):
             continue
 
         raw_date = clean_text(
@@ -265,12 +306,18 @@ def search_web(query):
         if published_date is None:
             date_status = "Date not available"
             date_value = ""
+
         elif published_date > today:
             date_status = "Future date - not verified"
             date_value = published_date.isoformat()
+
         else:
-            date_status = "Publication date reported by search provider"
+            date_status = (
+                "Publication date reported by search provider"
+            )
             date_value = published_date.isoformat()
+
+        official = is_official_url(url)
 
         ranked.append({
             "title": title[:300],
@@ -281,12 +328,15 @@ def search_web(query):
             "date_status": date_status,
             "future_date": bool(
                 published_date and published_date > today
-            )
+            ),
+            "official_source": official
         })
 
     ranked.sort(
         key=lambda item: (
             item["future_date"],
+            not item["official_source"]
+            if is_government_query(query) else False,
             -item["score"]
         )
     )
@@ -299,7 +349,7 @@ def home():
     return jsonify({
         "status": "HAQ AI server running",
         "platform": "HAQ AI",
-        "version": "4.4"
+        "version": "4.5"
     })
 
 
@@ -307,7 +357,7 @@ def home():
 def health():
     return jsonify({
         "status": "healthy",
-        "version": "4.4"
+        "version": "4.5"
     })
 
 
@@ -319,7 +369,9 @@ def ask():
     language = str(data.get("language", "user's language"))
 
     if not question:
-        return jsonify({"error": "Question is required"}), 400
+        return jsonify({
+            "error": "Question is required"
+        }), 400
 
     prompt = (
         "You are HAQ AI, a helpful multilingual Indian AI assistant. "
@@ -332,7 +384,10 @@ def ask():
     )
 
     try:
-        return jsonify({"answer": ask_ai(prompt)})
+        return jsonify({
+            "answer": ask_ai(prompt)
+        })
+
     except Exception:
         app.logger.exception("Chat AI error")
         return jsonify({
@@ -348,10 +403,14 @@ def live_search():
     language = str(data.get("language", "Hindi")).strip()
 
     if not query:
-        return jsonify({"error": "Search query is required"}), 400
+        return jsonify({
+            "error": "Search query is required"
+        }), 400
 
     if len(query) > 500:
-        return jsonify({"error": "Search query is too long"}), 400
+        return jsonify({
+            "error": "Search query is too long"
+        }), 400
 
     try:
         ranked_results = search_web(query)
@@ -374,7 +433,8 @@ def live_search():
                 "url": item["url"],
                 "snippet": item["snippet"],
                 "date": item["date"],
-                "date_status": item["date_status"]
+                "date_status": item["date_status"],
+                "official_source": item["official_source"]
             })
 
         usable_results = [
@@ -385,8 +445,15 @@ def live_search():
         search_context = ""
 
         for index, source in enumerate(usable_results, start=1):
+            source_type = (
+                "Official government domain"
+                if source["official_source"]
+                else "Other web source"
+            )
+
             search_context += (
                 "\nSource " + str(index) + ":\n"
+                "Source type: " + source_type + "\n"
                 "Title: " + source["title"] + "\n"
                 "URL: " + source["url"] + "\n"
                 "Publication date: "
@@ -408,16 +475,18 @@ def live_search():
             "Current date in India: " + today + ". "
             "Answer in " + language + ".\n\n"
 
-            "STRICT RULES:\n"
+            "STRICT SOURCE VERIFICATION RULES:\n"
             "1. Use only supplied search results as evidence.\n"
             "2. Never invent facts, dates, names or statistics.\n"
             "3. Never present future-dated articles as published.\n"
             "4. If a date is missing, say unavailable.\n"
             "5. Distinguish single-source claims from multiple-source support.\n"
-            "6. Do not call a claim verified unless the evidence supports it.\n"
+            "6. Do not call a claim verified unless evidence supports it.\n"
             "7. Search snippets may be incomplete; say so when relevant.\n"
             "8. Do not describe old information as the latest news.\n"
-            "9. If evidence is insufficient, say so honestly.\n\n"
+            "9. Official government domains should be identified as such, "
+            "but do not assume every claim is independently verified.\n"
+            "10. If evidence is insufficient, say so honestly.\n\n"
 
             "ANSWER FORMAT:\n"
             "Start with a short summary.\n"
@@ -475,7 +544,10 @@ def complaint():
     )
 
     try:
-        return jsonify({"complaint": ask_ai(prompt)})
+        return jsonify({
+            "complaint": ask_ai(prompt)
+        })
+
     except Exception:
         app.logger.exception("Complaint AI error")
         return jsonify({
