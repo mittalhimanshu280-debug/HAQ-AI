@@ -1,6 +1,6 @@
 
 import re
-from datetime import datetime, date
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from flask import Flask, request, jsonify
@@ -13,6 +13,34 @@ app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024
 
 INDIA_TZ = ZoneInfo("Asia/Kolkata")
 
+EN_STOP = {
+    "the", "and", "for", "with", "from", "latest", "news",
+    "today", "current", "recent", "about", "what", "when",
+    "where", "how", "india", "2026", "2025", "tell", "me"
+}
+
+HI_STOP = {
+    "में", "का", "की", "के", "और", "है", "हैं", "को",
+    "से", "पर", "क्या", "कैसे", "कब", "बताओ", "बताएं",
+    "आज", "ताजा", "नवीनतम", "संबंधित", "जुड़ी", "जुड़े"
+}
+
+AI_TERMS = [
+    "artificial intelligence",
+    "machine learning",
+    "generative ai",
+    "agentic ai",
+    "deep learning",
+    "large language model",
+    "chatgpt",
+    "openai",
+    "google gemini",
+    " ai ",
+    "एआई",
+    "कृत्रिम बुद्धिमत्ता",
+    "मशीन लर्निंग"
+]
+
 
 def today_india():
     return datetime.now(INDIA_TZ).date()
@@ -23,7 +51,6 @@ def clean_text(value):
 
 
 def parse_publication_date(value):
-    """Parse common date formats returned by search providers."""
     value = clean_text(value)
 
     if not value:
@@ -37,14 +64,9 @@ def parse_publication_date(value):
         pass
 
     formats = [
-        "%Y-%m-%d",
-        "%Y/%m/%d",
-        "%d-%m-%Y",
-        "%d/%m/%Y",
-        "%b %d, %Y",
-        "%B %d, %Y",
-        "%d %b %Y",
-        "%d %B %Y"
+        "%Y-%m-%d", "%Y/%m/%d", "%d-%m-%Y",
+        "%d/%m/%Y", "%b %d, %Y", "%B %d, %Y",
+        "%d %b %Y", "%d %B %Y"
     ]
 
     for fmt in formats:
@@ -58,73 +80,78 @@ def parse_publication_date(value):
 
 def is_ai_query(query):
     q = query.lower()
-    terms = [
-        "artificial intelligence",
-        "machine learning",
-        "generative ai",
-        "agentic ai",
-        "chatgpt",
-        "openai",
-        "large language model",
-        "deep learning",
-        " एआई",
-        "कृत्रिम बुद्धिमत्ता"
-    ]
 
     return (
         "ai" in re.findall(r"[a-z]+", q)
-        or any(term in q for term in terms)
+        or any(term in q for term in AI_TERMS)
     )
 
 
 def is_news_query(query):
     q = query.lower()
+
     terms = [
         "news", "latest", "today", "recent", "current",
-        "breaking", "updates", "समाचार", "ताजा", "आज",
-        "नई खबर", "नवीनतम"
+        "breaking", "updates", "समाचार", "ताजा",
+        "आज", "नई खबर", "नवीनतम", "घोषणा"
     ]
+
     return any(term in q for term in terms)
+
+
+def query_variants(query):
+    variants = [query]
+
+    q = query.lower()
+
+    # Better English search phrase for Indian AI government news.
+    india_words = ["india", "भारत", "भारतीय"]
+    government_words = [
+        "government", "सरकार", "सरकारी", "मंत्रालय",
+        "घोषणा", "नीति", "योजना"
+    ]
+
+    if (
+        is_ai_query(query)
+        and any(word in q for word in india_words)
+        and any(word in q for word in government_words)
+    ):
+        variants.append(
+            "India artificial intelligence AI government "
+            "latest announcements policies 2026"
+        )
+
+    # Remove duplicates while preserving order.
+    return list(dict.fromkeys(variants))
 
 
 def relevant_score(query, title, snippet):
     title = title.lower()
     body = snippet.lower()
-    combined = title + " " + body
+    combined = " " + title + " " + body + " "
 
-    words = re.findall(r"[a-zA-Z]{3,}", query.lower())
+    query_words = re.findall(r"[^\W_]+", query.lower())
 
-    stop_words = {
-        "the", "and", "for", "with", "from", "latest",
-        "news", "today", "current", "recent", "about",
-        "what", "when", "where", "how", "india",
-        "2026", "2025"
+    keywords = {
+        word for word in query_words
+        if len(word) >= 2
+        and word not in EN_STOP
+        and word not in HI_STOP
     }
 
-    keywords = set(word for word in words if word not in stop_words)
     score = 0
+    matched = 0
 
     for word in keywords:
         if word in title:
-            score += 3
+            score += 4
+            matched += 1
         elif word in body:
             score += 1
+            matched += 1
 
     if is_ai_query(query):
-        ai_terms = [
-            "artificial intelligence",
-            "machine learning",
-            "generative ai",
-            "agentic ai",
-            "chatgpt",
-            "openai",
-            " ai ",
-            "large language model",
-            "deep learning",
-            "एआई"
-        ]
-
-        if any(term in " " + combined + " " for term in ai_terms):
+        if any(term in combined for term in AI_TERMS):
             score += 5
         else:
             return 0
@@ -136,69 +163,67 @@ def search_web(query):
     collected = []
     seen_urls = set()
 
-    # First search dedicated news results for news-related questions.
-    if is_news_query(query):
-        try:
-            with DDGS(timeout=10) as ddgs:
-                news_results = list(
-                    ddgs.news(
-                        query,
-                        region="in-en",
-                        safesearch="moderate",
-                        timelimit="m",
-                        max_results=8
+    variants = query_variants(query)
+
+    for search_query in variants:
+
+        # Dedicated news search.
+        if is_news_query(query):
+            try:
+                with DDGS(timeout=7) as ddgs:
+                    results = list(
+                        ddgs.news(
+                            search_query,
+                            region="in-en",
+                            safesearch="moderate",
+                            timelimit="m",
+                            max_results=6
+                        )
                     )
-                )
 
-            for item in news_results:
-                item = dict(item)
-                item["href"] = (
-                    item.get("url")
-                    or item.get("href")
-                    or ""
-                )
-                item["body"] = (
-                    item.get("body")
-                    or item.get("excerpt")
-                    or item.get("description")
-                    or ""
-                )
-                collected.append(item)
+                for item in results:
+                    item = dict(item)
+                    item["_search_type"] = "news"
+                    collected.append(item)
 
-        except Exception:
-            app.logger.exception("News search provider failed")
+            except Exception:
+                app.logger.exception("News search failed")
 
-    # Search general web results.
-    for backend in ("auto", "google", "bing"):
-        try:
-            with DDGS(timeout=10) as ddgs:
-                web_results = list(
-                    ddgs.text(
-                        query,
-                        region="in-en",
-                        safesearch="moderate",
-                        max_results=8,
-                        backend=backend
+        # Try independent text search backends.
+        # Do not stop after the first backend returns results.
+        for backend in ("bing", "duckduckgo"):
+            try:
+                with DDGS(timeout=7) as ddgs:
+                    results = list(
+                        ddgs.text(
+                            search_query,
+                            region="in-en",
+                            safesearch="moderate",
+                            max_results=6,
+                            backend=backend
+                        )
                     )
+
+                for item in results:
+                    item = dict(item)
+                    item["_search_type"] = backend
+                    collected.append(item)
+
+            except Exception:
+                app.logger.exception(
+                    "Search backend %s failed", backend
                 )
-
-            if web_results:
-                collected.extend(web_results)
-                break
-
-        except Exception:
-            app.logger.exception(
-                "Web search provider %s failed", backend
-            )
 
     ranked = []
     today = today_india()
 
     for item in collected:
         title = clean_text(item.get("title"))
+
         url = clean_text(
             item.get("href") or item.get("url")
         )
+
         snippet = clean_text(
             item.get("body")
             or item.get("excerpt")
@@ -219,6 +244,16 @@ def search_web(query):
         if is_ai_query(query) and score == 0:
             continue
 
+        # Reject obvious mismatches for short Latin queries.
+        query_words = re.findall(r"[a-zA-Z]{4,}", query.lower())
+
+        if (
+            len(query_words) == 1
+            and query_words[0] not in EN_STOP
+            and query_words[0] not in (title + " " + snippet).lower()
+        ):
+            continue
+
         raw_date = clean_text(
             item.get("date")
             or item.get("published")
@@ -234,7 +269,7 @@ def search_web(query):
             date_status = "Future date - not verified"
             date_value = published_date.isoformat()
         else:
-            date_status = "Publication date provided by search engine"
+            date_status = "Publication date reported by search provider"
             date_value = published_date.isoformat()
 
         ranked.append({
@@ -249,7 +284,6 @@ def search_web(query):
             )
         })
 
-    # Higher relevance first.
     ranked.sort(
         key=lambda item: (
             item["future_date"],
@@ -265,7 +299,7 @@ def home():
     return jsonify({
         "status": "HAQ AI server running",
         "platform": "HAQ AI",
-        "version": "4.3"
+        "version": "4.4"
     })
 
 
@@ -273,7 +307,7 @@ def home():
 def health():
     return jsonify({
         "status": "healthy",
-        "version": "4.3"
+        "version": "4.4"
     })
 
 
@@ -299,7 +333,6 @@ def ask():
 
     try:
         return jsonify({"answer": ask_ai(prompt)})
-
     except Exception:
         app.logger.exception("Chat AI error")
         return jsonify({
@@ -344,8 +377,6 @@ def live_search():
                 "date_status": item["date_status"]
             })
 
-        # Future-dated results are shown as sources but not used
-        # as evidence for the AI-generated answer.
         usable_results = [
             item for item in ranked_results
             if not item["future_date"]
@@ -367,41 +398,31 @@ def live_search():
         if not usable_results:
             search_context = (
                 "No usable search results with non-future dates "
-                "were available. Do not present any news claim "
-                "as confirmed."
+                "were available. Do not present news claims as confirmed."
             )
 
         today = today_india().isoformat()
 
         prompt = (
-            "You are HAQ AI, a careful live web research and "
-            "source verification assistant. "
+            "You are HAQ AI, a careful live web research assistant. "
             "Current date in India: " + today + ". "
             "Answer in " + language + ".\n\n"
 
-            "STRICT SOURCE VERIFICATION RULES:\n"
-            "1. Use only the supplied search results as evidence.\n"
-            "2. A date supplied by a search engine is not independently "
-            "verified. Describe it as a reported publication date.\n"
-            "3. Never present a future-dated article as already published.\n"
-            "4. If a date is missing, say that the date is unavailable.\n"
-            "5. Compare claims across independent sources when possible.\n"
-            "6. Do not claim multiple sources confirm a fact unless "
-            "they support the same claim.\n"
-            "7. Clearly distinguish multiple-source support, "
-            "single-source claims and unverified information.\n"
-            "8. Never invent dates, statistics, names, events or quotes.\n"
-            "9. Do not describe old information as the latest news.\n"
-            "10. If evidence is insufficient, say so honestly.\n"
-            "11. Search snippets may be incomplete. Do not assume "
-            "you have read the full article.\n\n"
+            "STRICT RULES:\n"
+            "1. Use only supplied search results as evidence.\n"
+            "2. Never invent facts, dates, names or statistics.\n"
+            "3. Never present future-dated articles as published.\n"
+            "4. If a date is missing, say unavailable.\n"
+            "5. Distinguish single-source claims from multiple-source support.\n"
+            "6. Do not call a claim verified unless the evidence supports it.\n"
+            "7. Search snippets may be incomplete; say so when relevant.\n"
+            "8. Do not describe old information as the latest news.\n"
+            "9. If evidence is insufficient, say so honestly.\n\n"
 
             "ANSWER FORMAT:\n"
             "Start with a short summary.\n"
-            "Mention publication dates when available.\n"
-            "Explain which claims have support from multiple sources.\n"
-            "Mention limitations and conflicting information.\n"
-            "Do not fabricate source citations.\n"
+            "Mention available publication dates.\n"
+            "Explain source support and limitations.\n"
             "Source links are displayed separately.\n\n"
 
             "User question: " + query +
@@ -416,8 +437,7 @@ def live_search():
             "query": query,
             "verification_date": today,
             "verification_note": (
-                "Publication dates and claims are assessed using "
-                "search-provider metadata and snippets. "
+                "Assessment uses search-provider metadata and snippets. "
                 "Full independent fact-checking is not performed."
             )
         })
@@ -456,7 +476,6 @@ def complaint():
 
     try:
         return jsonify({"complaint": ask_ai(prompt)})
-
     except Exception:
         app.logger.exception("Complaint AI error")
         return jsonify({
@@ -517,9 +536,8 @@ def analyze_file():
             "Read the uploaded bill, invoice, receipt or document. "
             "Extract company name, date, bill number, customer details, "
             "item names, quantities, prices, subtotal, tax, discount "
-            "and final total. "
-            "If a field is missing or unreadable, write 'Not visible'. "
-            "Do not guess or invent any value."
+            "and final total. If a field is missing or unreadable, "
+            "write 'Not visible'. Do not guess or invent any value."
         )
 
     elif task == "ask":
