@@ -14,8 +14,9 @@ app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024
 
 INDIA_TZ = ZoneInfo("Asia/Kolkata")
 
-TEXT_BACKENDS = "google,bing,duckduckgo"
-NEWS_BACKENDS = "bing,duckduckgo"
+# Each backend is searched independently.
+TEXT_BACKENDS = ("google", "bing", "duckduckgo")
+NEWS_BACKENDS = ("bing", "duckduckgo")
 
 OFFICIAL_DOMAINS = (
     "pib.gov.in",
@@ -212,51 +213,72 @@ def search_web(query):
 
     variants = query_variants(query)
 
+    # Search each engine separately.
+    # One engine timing out will not stop the others.
     for search_query in variants:
 
-        # News search uses Bing and DuckDuckGo news engines.
         if is_news_query(query):
+            for backend in NEWS_BACKENDS:
+                try:
+                    with DDGS(timeout=5) as ddgs:
+                        news_results = list(
+                            ddgs.news(
+                                search_query,
+                                region="in-en",
+                                safesearch="moderate",
+                                timelimit="m",
+                                max_results=5,
+                                backend=backend
+                            )
+                        )
+
+                    for item in news_results:
+                        item = dict(item)
+                        item["_search_type"] = "news"
+                        item["_backend"] = backend
+                        collected.append(item)
+
+                except Exception as error:
+                    app.logger.warning(
+                        "News backend %s failed: %s",
+                        backend,
+                        str(error)[:300]
+                    )
+                    continue
+
+        for backend in TEXT_BACKENDS:
             try:
-                with DDGS(timeout=8) as ddgs:
-                    news_results = list(
-                        ddgs.news(
+                with DDGS(timeout=5) as ddgs:
+                    web_results = list(
+                        ddgs.text(
                             search_query,
                             region="in-en",
                             safesearch="moderate",
-                            timelimit="m",
-                            max_results=6,
-                            backend=NEWS_BACKENDS
+                            max_results=5,
+                            backend=backend
                         )
                     )
 
-                for item in news_results:
+                for item in web_results:
                     item = dict(item)
-                    item["_search_type"] = "news"
+                    item["_search_type"] = "web"
+                    item["_backend"] = backend
                     collected.append(item)
 
-            except Exception:
-                app.logger.exception("News search failed")
-
-        # One request combines Google, Bing and DuckDuckGo.
-        try:
-            with DDGS(timeout=8) as ddgs:
-                web_results = list(
-                    ddgs.text(
-                        search_query,
-                        region="in-en",
-                        safesearch="moderate",
-                        max_results=8,
-                        backend=TEXT_BACKENDS
-                    )
+            except Exception as error:
+                app.logger.warning(
+                    "Text backend %s failed: %s",
+                    backend,
+                    str(error)[:300]
                 )
+                continue
 
-            for item in web_results:
-                item = dict(item)
-                item["_search_type"] = "web"
-                collected.append(item)
+            # Avoid excessive requests once enough results exist.
+            if len(collected) >= 25:
+                break
 
-        except Exception:
-            app.logger.exception("Combined web search failed")
+        if len(collected) >= 25:
+            break
 
     ranked = []
     today = today_india()
@@ -349,7 +371,7 @@ def home():
     return jsonify({
         "status": "HAQ AI server running",
         "platform": "HAQ AI",
-        "version": "4.5"
+        "version": "4.6"
     })
 
 
@@ -357,7 +379,7 @@ def home():
 def health():
     return jsonify({
         "status": "healthy",
-        "version": "4.5"
+        "version": "4.6"
     })
 
 
