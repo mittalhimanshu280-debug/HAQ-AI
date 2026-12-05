@@ -1,5 +1,6 @@
-
+import json
 import logging
+
 from flask import Flask, request, jsonify
 
 from ai_engine import ask_ai, analyze_file_ai
@@ -15,6 +16,7 @@ from services.file_service import (
 from utils.security import clean_input, security_headers
 from utils.error_handler import register_error_handlers
 
+
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024
 
@@ -22,6 +24,45 @@ logging.basicConfig(level=logging.INFO)
 
 app.after_request(security_headers)
 register_error_handlers(app)
+
+
+def read_request_data():
+    """
+    Read JSON, form data or URL parameters safely.
+    JSON values take priority over form and URL parameters.
+    """
+    data = {}
+
+    # Read form fields first
+    data.update(request.form.to_dict())
+
+    # Read URL parameters
+    data.update(request.args.to_dict())
+
+    # Try normal JSON parsing
+    json_data = request.get_json(silent=True)
+
+    if isinstance(json_data, dict):
+        data.update(json_data)
+
+    # Fallback: try parsing the raw request body
+    if not isinstance(json_data, dict):
+        try:
+            raw_body = request.get_data(
+                cache=True,
+                as_text=True
+            )
+
+            if raw_body.strip():
+                parsed = json.loads(raw_body)
+
+                if isinstance(parsed, dict):
+                    data.update(parsed)
+
+        except (ValueError, TypeError):
+            pass
+
+    return data
 
 
 @app.get("/")
@@ -51,20 +92,35 @@ def health():
 
 @app.post("/ask")
 def ask():
-    data = request.get_json(silent=True) or {}
-    question = clean_input(data.get("question", ""), 5000)
+    data = read_request_data()
+
+    question = clean_input(
+        data.get("question", ""),
+        5000
+    )
+
     language = normalize_language(
-        data.get("language"), "user's language"
+        data.get("language"),
+        "user's language"
     )
 
     if not question:
-        return jsonify({"error": "Question is required"}), 400
+        return jsonify({
+            "error": "Question is required"
+        }), 400
 
     try:
-        answer = ask_ai(build_chat_prompt(question, language))
-        return jsonify({"answer": answer})
+        answer = ask_ai(
+            build_chat_prompt(question, language)
+        )
+
+        return jsonify({
+            "answer": answer
+        })
+
     except Exception:
         app.logger.exception("Chat AI error")
+
         return jsonify({
             "error": "HAQ AI is temporarily unavailable. Please try again."
         }), 503
@@ -72,31 +128,61 @@ def ask():
 
 @app.post("/search")
 def live_search():
-    data = request.get_json(silent=True) or {}
-    query = clean_input(data.get("query", ""), 500)
-    language = normalize_language(data.get("language"), "Hindi")
+    data = read_request_data()
+
+    # Accept different common search field names
+    raw_query = (
+        data.get("query")
+        or data.get("question")
+        or data.get("search_query")
+        or data.get("q")
+        or ""
+    )
+
+    query = clean_input(raw_query, 500)
+
+    language = normalize_language(
+        data.get("language"),
+        "Hindi"
+    )
+
+    app.logger.info(
+        "Search request received: content_type=%s, body_length=%s, fields=%s",
+        request.content_type,
+        request.content_length,
+        list(data.keys())
+    )
 
     if not query:
-        return jsonify({"error": "Search query is required"}), 400
+        return jsonify({
+            "error": "Search query is required",
+            "hint": "Send JSON with query, question, search_query or q."
+        }), 400
 
     try:
         results = search_web(query)
 
         if not results:
             return jsonify({
-                "error": "No relevant search results were found. Please try a more specific query.",
+                "error": (
+                    "No relevant search results were found. "
+                    "Please try a more specific query."
+                ),
                 "sources": [],
                 "query": query
             }), 404
 
-        sources = [{
-            "title": item["title"],
-            "url": item["url"],
-            "snippet": item["snippet"],
-            "date": item["date"],
-            "date_status": item["date_status"],
-            "official_source": item["official_source"]
-        } for item in results]
+        sources = []
+
+        for item in results:
+            sources.append({
+                "title": item["title"],
+                "url": item["url"],
+                "snippet": item["snippet"],
+                "date": item["date"],
+                "date_status": item["date_status"],
+                "official_source": item["official_source"]
+            })
 
         usable = [
             item for item in results
@@ -108,7 +194,8 @@ def live_search():
         for index, item in enumerate(usable, start=1):
             context += (
                 f"\nSource {index}:\n"
-                f"Source type: {'Official government domain' if item['official_source'] else 'Other web source'}\n"
+                f"Source type: "
+                f"{'Official government domain' if item['official_source'] else 'Other web source'}\n"
                 f"Title: {item['title']}\n"
                 f"URL: {item['url']}\n"
                 f"Publication date: {item['date'] or 'Not available'}\n"
@@ -152,6 +239,7 @@ def live_search():
 
     except Exception:
         app.logger.exception("Live Search error")
+
         return jsonify({
             "error": "Live Search is temporarily unavailable."
         }), 503
@@ -159,11 +247,22 @@ def live_search():
 
 @app.post("/complaint")
 def complaint():
-    data = request.get_json(silent=True) or {}
+    data = read_request_data()
 
-    problem = clean_input(data.get("problem", ""), 5000)
-    company = clean_input(data.get("company", ""), 200)
-    language = normalize_language(data.get("language"), "Hindi")
+    problem = clean_input(
+        data.get("problem", ""),
+        5000
+    )
+
+    company = clean_input(
+        data.get("company", ""),
+        200
+    )
+
+    language = normalize_language(
+        data.get("language"),
+        "Hindi"
+    )
 
     if not problem:
         return jsonify({
@@ -184,10 +283,14 @@ def complaint():
 
     try:
         answer = ask_ai(prompt)
-        return jsonify({"complaint": answer})
+
+        return jsonify({
+            "complaint": answer
+        })
 
     except Exception:
         app.logger.exception("Complaint AI error")
+
         return jsonify({
             "error": "Complaint generator is temporarily unavailable."
         }), 503
@@ -202,14 +305,18 @@ def analyze_file():
             "error": "Please select an image or PDF file"
         }), 400
 
-    mime_type = (uploaded.mimetype or "").lower()
+    mime_type = (
+        uploaded.mimetype or ""
+    ).lower()
 
     if mime_type not in ALLOWED_MIME_TYPES:
         return jsonify({
             "error": "Supported files: JPG, PNG, WEBP and PDF only."
         }), 400
 
-    file_bytes = uploaded.read(MAX_FILE_BYTES + 1)
+    file_bytes = uploaded.read(
+        MAX_FILE_BYTES + 1
+    )
 
     if not file_bytes:
         return jsonify({
@@ -222,14 +329,23 @@ def analyze_file():
         }), 413
 
     language = normalize_language(
-        request.form.get("language"), "Hindi"
-    )
-    task = choose_task(request.form.get("task"))
-    question = clean_input(
-        request.form.get("question", ""), 3000
+        request.form.get("language"),
+        "Hindi"
     )
 
-    instruction = build_file_instruction(task, question)
+    task = choose_task(
+        request.form.get("task")
+    )
+
+    question = clean_input(
+        request.form.get("question", ""),
+        3000
+    )
+
+    instruction = build_file_instruction(
+        task,
+        question
+    )
 
     prompt = (
         "You are HAQ AI's image and document understanding assistant. "
@@ -240,22 +356,35 @@ def analyze_file():
 
     try:
         answer = analyze_file_ai(
-            prompt, file_bytes, mime_type
+            prompt,
+            file_bytes,
+            mime_type
         )
 
         return jsonify({
             "answer": answer,
-            "filename": clean_input(uploaded.filename, 200),
+            "filename": clean_input(
+                uploaded.filename,
+                200
+            ),
             "file_type": mime_type,
             "task": task
         })
 
     except Exception:
         app.logger.exception("File analysis error")
+
         return jsonify({
-            "error": "File analysis is temporarily unavailable. Please try again."
+            "error": (
+                "File analysis is temporarily unavailable. "
+                "Please try again."
+            )
         }), 503
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000)
+    app.run(
+        host="0.0.0.0",
+        port=5000
+    )
+    
