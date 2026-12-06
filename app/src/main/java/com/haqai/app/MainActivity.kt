@@ -37,7 +37,7 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.concurrent.thread
 
-private const val API_URL = "https://haq-ai-test.onrender.com"
+private const val API_URL = "https://haq-ai-v6-preview.onrender.com"
 private const val PREFS_NAME = "haq_ai_storage"
 private const val HISTORY_KEY = "chat_history"
 
