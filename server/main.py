@@ -1,5 +1,7 @@
+
 import json
 import logging
+from datetime import date
 
 from flask import Flask, request, jsonify
 
@@ -7,7 +9,11 @@ from ai_engine import ask_ai, analyze_file_ai
 from core.context_manager import build_chat_prompt
 from core.tool_orchestrator import choose_task
 from services.language_service import normalize_language
-from services.search_service import search_web, today_india
+from services.search_service import (
+    search_web,
+    today_india,
+    is_weather_query,
+)
 from services.file_service import (
     ALLOWED_MIME_TYPES,
     MAX_FILE_BYTES,
@@ -25,6 +31,9 @@ logging.basicConfig(level=logging.INFO)
 app.after_request(security_headers)
 register_error_handlers(app)
 
+# Weather results older than this are not used as current evidence.
+MAX_WEATHER_AGE_DAYS = 3
+
 
 def read_request_data():
     """
@@ -33,19 +42,14 @@ def read_request_data():
     """
     data = {}
 
-    # Read form fields first
     data.update(request.form.to_dict())
-
-    # Read URL parameters
     data.update(request.args.to_dict())
 
-    # Try normal JSON parsing
     json_data = request.get_json(silent=True)
 
     if isinstance(json_data, dict):
         data.update(json_data)
 
-    # Fallback: try parsing the raw request body
     if not isinstance(json_data, dict):
         try:
             raw_body = request.get_data(
@@ -63,6 +67,52 @@ def read_request_data():
             pass
 
     return data
+
+
+def get_result_date(item):
+    """
+    Convert a search result date into a date object.
+    Return None when the date is missing or invalid.
+    """
+    value = str(item.get("date") or "").strip()
+
+    if not value:
+        return None
+
+    try:
+        return date.fromisoformat(value)
+    except (ValueError, TypeError):
+        return None
+
+
+def assess_result_freshness(item, today, weather_query):
+    """
+    Assess whether a search result is usable for the answer.
+    """
+    result_date = get_result_date(item)
+
+    if item.get("future_date"):
+        return False, "Future date - excluded"
+
+    if weather_query:
+        if result_date is None:
+            return False, "Weather publication date unavailable - excluded"
+
+        age_days = (today - result_date).days
+
+        if age_days < 0:
+            return False, "Future date - excluded"
+
+        if age_days > MAX_WEATHER_AGE_DAYS:
+            return False, "Old weather information - excluded"
+
+        return True, "Recent weather result"
+
+    return True, (
+        "Publication date available"
+        if result_date
+        else "Publication date unavailable"
+    )
 
 
 @app.get("/")
@@ -130,7 +180,6 @@ def ask():
 def live_search():
     data = read_request_data()
 
-    # Accept different common search field names
     raw_query = (
         data.get("query")
         or data.get("question")
@@ -172,22 +221,38 @@ def live_search():
                 "query": query
             }), 404
 
+        today = today_india()
+        today_string = today.isoformat()
+
+        weather_query = is_weather_query(query)
+
+        usable = []
         sources = []
 
         for item in results:
+            is_usable, freshness_status = (
+                assess_result_freshness(
+                    item,
+                    today,
+                    weather_query
+                )
+            )
+
             sources.append({
-                "title": item["title"],
-                "url": item["url"],
-                "snippet": item["snippet"],
-                "date": item["date"],
-                "date_status": item["date_status"],
-                "official_source": item["official_source"]
+                "title": item.get("title", ""),
+                "url": item.get("url", ""),
+                "snippet": item.get("snippet", ""),
+                "date": item.get("date", ""),
+                "date_status": item.get("date_status", ""),
+                "official_source": item.get(
+                    "official_source", False
+                ),
+                "freshness_status": freshness_status,
+                "usable_for_current_answer": is_usable,
             })
 
-        usable = [
-            item for item in results
-            if not item["future_date"]
-        ]
+            if is_usable:
+                usable.append(item)
 
         context = ""
 
@@ -195,33 +260,55 @@ def live_search():
             context += (
                 f"\nSource {index}:\n"
                 f"Source type: "
-                f"{'Official government domain' if item['official_source'] else 'Other web source'}\n"
-                f"Title: {item['title']}\n"
-                f"URL: {item['url']}\n"
-                f"Publication date: {item['date'] or 'Not available'}\n"
-                f"Date status: {item['date_status']}\n"
-                f"Information: {item['snippet']}\n"
+                f"{'Official government domain' if item.get('official_source') else 'Other web source'}\n"
+                f"Title: {item.get('title', '')}\n"
+                f"URL: {item.get('url', '')}\n"
+                f"Publication date: {item.get('date') or 'Not available'}\n"
+                f"Date status: {item.get('date_status', '')}\n"
+                f"Information: {item.get('snippet', '')}\n"
             )
 
         if not usable:
-            context = (
-                "No usable search results with non-future dates "
-                "were available."
-            )
-
-        today = today_india().isoformat()
+            if weather_query:
+                context = (
+                    "No recent weather results were found. "
+                    "All available weather results were either older "
+                    "than the allowed freshness window or had no "
+                    "verifiable publication date. "
+                    "Do not use these old results as current weather "
+                    "information. Clearly tell the user that current "
+                    "weather information could not be confirmed."
+                )
+            else:
+                context = (
+                    "No usable search results were available. "
+                    "Clearly tell the user that the available evidence "
+                    "is insufficient."
+                )
 
         prompt = (
             "You are HAQ AI, a careful live web research assistant. "
-            f"Current date in India: {today}. Reply in {language}.\n"
-            "Use only supplied search results as evidence. Never invent facts, "
-            "dates, names or statistics. Do not present future-dated results as "
-            "published. If date is missing, say unavailable. Distinguish claims "
-            "supported by one source from those supported by multiple sources. "
-            "Do not claim independent verification: only snippets and search "
-            "provider metadata are available. If evidence is insufficient, say so. "
-            "Start with a short summary, then explain findings, dates and limitations. "
-            "\nUser question: " + query + "\nSearch results:\n" + context
+            f"Current date in India: {today_string}. "
+            f"Reply in {language}.\n"
+            "Use only the supplied search results as evidence. "
+            "Never invent facts, dates, names or statistics. "
+            "Do not present future-dated results as published. "
+            "If a publication date is missing, say it is unavailable. "
+            "Distinguish claims supported by one source from claims "
+            "supported by multiple sources. "
+            "Do not claim independent verification when only snippets "
+            "and search-provider metadata are available. "
+            "If evidence is insufficient, clearly say so. "
+            "Do not turn old information into current information. "
+            "For weather questions, if no recent usable weather results "
+            "are supplied, do not provide a current temperature, forecast, "
+            "rainfall, fog alert or warning from memory. "
+            "Clearly state that current weather information could not "
+            "be confirmed from the available search results. "
+            "Start with a short summary, then explain findings, dates "
+            "and limitations.\n"
+            "User question: " + query +
+            "\nSearch results:\n" + context
         )
 
         answer = ask_ai(prompt)
@@ -230,10 +317,14 @@ def live_search():
             "answer": answer,
             "sources": sources,
             "query": query,
-            "verification_date": today,
+            "verification_date": today_string,
             "verification_note": (
                 "Assessment uses search-provider metadata and snippets. "
-                "Full independent fact-checking is not performed."
+                "Full independent fact-checking is not performed. "
+                "Weather results older than "
+                + str(MAX_WEATHER_AGE_DAYS)
+                + " days, or without a publication date, are excluded "
+                "from current-weather answer context."
             )
         })
 
@@ -387,4 +478,3 @@ if __name__ == "__main__":
         host="0.0.0.0",
         port=5000
     )
-    
